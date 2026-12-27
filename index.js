@@ -258,10 +258,39 @@ function cleanExpired(map) {
   }
 }
 
+async function askOpenRouter(prompt) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.OPENROUTER_MODEL || 'openrouter/free';
+  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.4,
+    }),
+    signal: AbortSignal.timeout(120000),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = data.error?.message || `OpenRouter menolak permintaan (${response.status}).`;
+    throw new Error(message);
+  }
+  const text = String(data.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw new Error('AI tidak memberi jawaban. Coba lagi sebentar lagi.');
+  return text;
+}
+
 async function askGemini(prompt) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('Fitur AI belum aktif. GEMINI_API_KEY belum dipasang di server.');
+    const fallback = await askOpenRouter(prompt);
+    if (fallback) return fallback;
+    throw new Error('Fitur AI belum aktif. API key AI belum dipasang di server.');
   }
   const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
   const response = await fetch(
@@ -282,6 +311,11 @@ async function askGemini(prompt) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = data.error?.message || `Gemini menolak permintaan (${response.status}).`;
+    if (/location is not supported/i.test(message)) {
+      const fallback = await askOpenRouter(prompt);
+      if (fallback) return fallback;
+      throw new Error('Gemini menolak lokasi IP server ini. Pasang OPENROUTER_API_KEY gratis di .env untuk memakai AI cadangan.');
+    }
     throw new Error(message);
   }
   const text = (data.candidates?.[0]?.content?.parts || [])
@@ -717,6 +751,14 @@ async function start() {
     }
   });
 }
+
+process.on('unhandledRejection', (error) => {
+  console.error('Error tidak tertangani, bot tetap jalan:', error);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('Error tidak tertangani, bot tetap jalan:', error);
+});
 
 start().catch((error) => {
   console.error('Bot gagal menyala:', error);
