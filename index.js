@@ -738,6 +738,7 @@ async function start() {
       const content = normalizeMessageContent(msg.message);
       const rawText = getRawText(content);
       const text = getText(content);
+      const command = text.replace(/[.!]+$/, '');
       const hasPendingSound = pendingSoundImages.has(stateKey);
       if (isGroup && !text.startsWith('.') && !(content?.audioMessage && hasPendingSound)) continue;
       cleanExpired(pendingSoundImages);
@@ -772,29 +773,29 @@ async function start() {
           'fitur',
           '.fitur',
         ]);
-        if (greetingTriggers.has(text) && (!isGroup || text.startsWith('.'))) {
+        if (greetingTriggers.has(command) && (!isGroup || text.startsWith('.'))) {
           const now = Date.now();
           const lastMenu = lastGreetingMenus.get(stateKey) || 0;
-          if (text === '.menu' || text === 'menu' || now - lastMenu > 30000) {
+          if (command === '.menu' || command === 'menu' || now - lastMenu > 30000) {
             lastGreetingMenus.set(stateKey, now);
             await sock.sendMessage(jid, { text: MENU });
           }
           continue;
         }
 
-        if (text === '.ping') {
+        if (command === '.ping') {
           await sock.sendMessage(jid, { text: 'pong, bot hidup.' });
           continue;
         }
 
-        if (text === '.batal') {
+        if (command === '.batal') {
           pendingSoundImages.delete(stateKey);
           pendingPdfMerges.delete(stateKey);
           await sock.sendMessage(jid, { text: 'Proses yang menunggu sudah dibatalkan.' });
           continue;
         }
 
-        if (text === '.selesai') {
+        if (command === '.selesai') {
           const pending = pendingPdfMerges.get(stateKey);
           if (!pending || pending.buffers.length < 2) {
             await sock.sendMessage(jid, {
@@ -810,6 +811,13 @@ async function start() {
             mimetype: 'application/pdf',
             fileName: 'pdf-gabungan.pdf',
             caption: `${pending.buffers.length} PDF berhasil digabung.`,
+          });
+          continue;
+        }
+
+        if (!content?.documentMessage && (command === '.bot' || command === '.ai' || command === '.makalah')) {
+          await sock.sendMessage(jid, {
+            text: 'Tulis permintaannya sesudah perintah. Contoh: .bot carikan gambar tentang bumi, .ai jelaskan jaringan komputer, atau .makalah dampak AI terhadap pekerjaan.',
           });
           continue;
         }
@@ -922,7 +930,7 @@ async function start() {
           const fileName = doc.fileName || 'dokumen';
           const mimetype = doc.mimetype || '';
 
-          if (text === '.gabung') {
+          if (command === '.gabung' || text.startsWith('.gabung ')) {
             if (!fileName.toLowerCase().endsWith('.pdf') && !mimetype.includes('pdf')) {
               throw new Error('Yang bisa digabung hanya file PDF.');
             }
@@ -998,8 +1006,12 @@ async function start() {
         }
 
         if (content?.imageMessage && (!isGroup || text.startsWith('.'))) {
+          if (text && command !== '.stiker' && command !== '.suara' && !text.startsWith('.suara ')) {
+            await sock.sendMessage(jid, { text: 'Caption gambar belum kukenali. Pakai .stiker atau .suara.' });
+            continue;
+          }
           const buffer = await downloadBuffer(sock, msg);
-          if (text === '.suara') {
+          if (command === '.suara' || text.startsWith('.suara ')) {
             pendingSoundImages.set(stateKey, {
               buffer,
               expiresAt: Date.now() + PENDING_TTL_MS,
@@ -1015,6 +1027,10 @@ async function start() {
         }
 
         if (content?.videoMessage && (!isGroup || text.startsWith('.'))) {
+          if (text && command !== '.stiker') {
+            await sock.sendMessage(jid, { text: 'Caption video belum kukenali. Pakai .stiker.' });
+            continue;
+          }
           await sock.sendMessage(jid, { text: 'Sebentar, videonya sedang kubuat jadi stiker bersuara...' });
           const buffer = await downloadBuffer(sock, msg);
           const result = await makeSoundSticker(buffer);
@@ -1047,9 +1063,11 @@ async function start() {
           continue;
         }
 
-        if (!isGroup && (content?.conversation || content?.extendedTextMessage)) {
+        if (content?.conversation || content?.extendedTextMessage) {
           await sock.sendMessage(jid, {
-            text: 'Ketik p atau .menu untuk melihat daftar fitur Bot Bildan.',
+            text: text.startsWith('.')
+              ? 'Perintah itu belum kukenali. Ketik .menu untuk melihat daftar fitur Bot Bildan.'
+              : 'Ketik p atau .menu untuk melihat daftar fitur Bot Bildan.',
           });
         }
       } catch (error) {
