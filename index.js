@@ -11,7 +11,7 @@ const fs = require('fs/promises');
 const fsSync = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
 
 const {
@@ -47,6 +47,12 @@ const heavyTaskWaiters = [];
 const polls = new Map();
 let ghostMode = false;
 const ghostChats = new Set();
+let maintenanceMode = false;
+let privateOnlyMode = false;
+let groupOnlyMode = false;
+let antiCallMode = false;
+const spamState = new Map();
+const startedAt = Date.now();
 const DATA_FILE = path.join(__dirname, 'data.json');
 let botData = { birthdays: {} };
 try {
@@ -718,6 +724,14 @@ async function start() {
   });
 
   sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('call', async (calls) => {
+    if (!antiCallMode) return;
+    for (const call of calls) {
+      if (call.status === 'offer') {
+        await sock.rejectCall(call.id, call.from).catch(() => {});
+      }
+    }
+  });
 
   const birthdayTimer = setInterval(async () => {
     const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
@@ -817,7 +831,85 @@ async function start() {
         await sock.sendMessage(jid, { text: `Mode ghost ${activeHere ? 'aktif di chat ini. Bot diam untuk semua orang selain kamu.' : 'mati di chat ini. Bot membalas seperti biasa.'}` });
         continue;
       }
+      const ownerControls = ['.maintenance', '.privateonly', '.grouponly', '.anticall', '.statusbot', '.restartbot'];
+      if (ownerControls.some((name) => command === name || text.startsWith(`${name} `))) {
+        if (!isOwner) continue;
+        const action = text.split(/\s+/)[1] || 'status';
+        const setMode = (value) => action === 'on' || action === 'aktif' ? true : action === 'off' || action === 'mati' ? false : value;
+        if (command.startsWith('.maintenance') || text.startsWith('.maintenance ')) maintenanceMode = setMode(maintenanceMode);
+        if (command.startsWith('.privateonly') || text.startsWith('.privateonly ')) {
+          privateOnlyMode = setMode(privateOnlyMode);
+          if (privateOnlyMode) groupOnlyMode = false;
+        }
+        if (command.startsWith('.grouponly') || text.startsWith('.grouponly ')) {
+          groupOnlyMode = setMode(groupOnlyMode);
+          if (groupOnlyMode) privateOnlyMode = false;
+        }
+        if (command.startsWith('.anticall') || text.startsWith('.anticall ')) antiCallMode = setMode(antiCallMode);
+        if (command === '.restartbot') {
+          await sock.sendMessage(jid, { text: 'Bot memulai ulang. Tunggu sebentar lalu ketik .ping.' });
+          const child = spawn(process.execPath, process.argv.slice(1), {
+            cwd: process.cwd(),
+            env: process.env,
+            detached: true,
+            stdio: 'ignore',
+          });
+          child.unref();
+          setTimeout(() => process.exit(0), 1000);
+          continue;
+        }
+        if (command === '.statusbot') {
+          const uptimeMinutes = Math.floor((Date.now() - startedAt) / 60000);
+          await sock.sendMessage(jid, {
+            text: [
+              '*Status Bot Bildan*',
+              `Menyala: ${Math.floor(uptimeMinutes / 60)} jam ${uptimeMinutes % 60} menit`,
+              `RAM proses: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
+              `Proses berat aktif: ${activeHeavyTasks}`,
+              `Antrean: ${heavyTaskWaiters.length}`,
+              `Ghost semua: ${ghostMode ? 'aktif' : 'mati'}`,
+              `Ghost chat ini: ${ghostChats.has(jid) ? 'aktif' : 'mati'}`,
+              `Maintenance: ${maintenanceMode ? 'aktif' : 'mati'}`,
+              `Private only: ${privateOnlyMode ? 'aktif' : 'mati'}`,
+              `Group only: ${groupOnlyMode ? 'aktif' : 'mati'}`,
+              `Anti-call: ${antiCallMode ? 'aktif' : 'mati'}`,
+              `AI Gemini: ${process.env.GEMINI_API_KEY ? 'terpasang' : 'belum'}`,
+              `AI OpenRouter: ${process.env.OPENROUTER_API_KEY ? 'terpasang' : 'belum'}`,
+            ].join('\n'),
+          });
+          continue;
+        }
+        await sock.sendMessage(jid, {
+          text: `Maintenance ${maintenanceMode ? 'aktif' : 'mati'}, private only ${privateOnlyMode ? 'aktif' : 'mati'}, group only ${groupOnlyMode ? 'aktif' : 'mati'}, anti-call ${antiCallMode ? 'aktif' : 'mati'}.`,
+        });
+        continue;
+      }
       if ((ghostMode || ghostChats.has(jid)) && !isOwner) continue;
+      if (!isOwner && privateOnlyMode && isGroup) continue;
+      if (!isOwner && groupOnlyMode && !isGroup) continue;
+      if (!isOwner && maintenanceMode && (text.startsWith('.') || content?.imageMessage || content?.videoMessage || content?.documentMessage)) {
+        const lastNotice = spamState.get(`maintenance:${stateKey}`)?.noticeAt || 0;
+        if (Date.now() - lastNotice > 60000) {
+          spamState.set(`maintenance:${stateKey}`, { noticeAt: Date.now() });
+          await sock.sendMessage(jid, { text: 'Bot sedang perawatan. Coba lagi nanti ya.' }).catch(() => {});
+        }
+        continue;
+      }
+      if (!isOwner && (text.startsWith('.') || content?.imageMessage || content?.videoMessage || content?.documentMessage)) {
+        const now = Date.now();
+        const spam = spamState.get(sender) || { times: [], mutedUntil: 0, noticeAt: 0 };
+        if (spam.mutedUntil > now) continue;
+        spam.times = spam.times.filter((time) => now - time < 60000);
+        spam.times.push(now);
+        if (spam.times.length > 8) {
+          spam.mutedUntil = now + 5 * 60000;
+          spam.times = [];
+          spamState.set(sender, spam);
+          await sock.sendMessage(jid, { text: 'Kamu mengirim perintah terlalu cepat. Bot membisukanmu selama 5 menit.' }).catch(() => {});
+          continue;
+        }
+        spamState.set(sender, spam);
+      }
       if (isGroup && !text.startsWith('.') && !(content?.audioMessage && hasPendingSound)) continue;
       cleanExpired(pendingSoundImages);
       cleanExpired(pendingPdfMerges);
