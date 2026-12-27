@@ -52,6 +52,8 @@ let privateOnlyMode = false;
 let groupOnlyMode = false;
 let antiCallMode = false;
 const spamState = new Map();
+const antiDeleteChats = new Set();
+const messageCache = new Map();
 const startedAt = Date.now();
 const DATA_FILE = path.join(__dirname, 'data.json');
 let botData = { birthdays: {} };
@@ -814,6 +816,59 @@ async function start() {
       const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
       const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
       const isOwner = Boolean(ownerNumber && senderNumber === ownerNumber);
+      const protocol = content?.protocolMessage;
+      if (protocol?.type === 0 && protocol.key?.id) {
+        const cached = messageCache.get(`${jid}:${protocol.key.id}`);
+        if (cached && antiDeleteChats.has(jid) && ownerNumber) {
+          const ownerJid = `${ownerNumber}@s.whatsapp.net`;
+          const header = `Pesan dihapus di ${isGroup ? 'grup' : 'chat pribadi'} oleh ${cached.senderNumber}:`;
+          if (cached.buffer && cached.mediaType) {
+            await sock.sendMessage(ownerJid, {
+              [cached.mediaType]: cached.buffer,
+              caption: `${header}\n${cached.text || ''}`.trim(),
+              ...(cached.fileName ? { fileName: cached.fileName } : {}),
+              ...(cached.mimetype ? { mimetype: cached.mimetype } : {}),
+            }).catch(() => {});
+          } else {
+            await sock.sendMessage(ownerJid, { text: `${header}\n${cached.text || '[pesan tanpa teks]'}` }).catch(() => {});
+          }
+          messageCache.delete(`${jid}:${protocol.key.id}`);
+        }
+        continue;
+      }
+      if (antiDeleteChats.has(jid) && msg.key.id) {
+        const mediaType = content?.imageMessage ? 'image'
+          : content?.videoMessage ? 'video'
+          : content?.audioMessage ? 'audio'
+          : content?.documentMessage ? 'document'
+          : content?.stickerMessage ? 'sticker'
+          : null;
+        const cached = {
+          senderNumber,
+          text: rawText,
+          mediaType,
+          fileName: content?.documentMessage?.fileName,
+          mimetype: content?.documentMessage?.mimetype || content?.audioMessage?.mimetype,
+          buffer: null,
+        };
+        messageCache.set(`${jid}:${msg.key.id}`, cached);
+        if (messageCache.size > 500) messageCache.delete(messageCache.keys().next().value);
+        if (mediaType) {
+          downloadBuffer(sock, msg).then((buffer) => {
+            if (buffer.length <= 20 * 1024 * 1024) cached.buffer = buffer;
+          }).catch(() => {});
+        }
+      }
+      if (command === '.antidelete' || text.startsWith('.antidelete ')) {
+        if (!isOwner) continue;
+        const action = text.split(/\s+/)[1] || 'status';
+        if (action === 'on' || action === 'aktif') antiDeleteChats.add(jid);
+        else if (action === 'off' || action === 'mati') antiDeleteChats.delete(jid);
+        await sock.sendMessage(jid, {
+          text: `Anti-delete ${antiDeleteChats.has(jid) ? 'aktif di chat ini. Pesan terhapus dikirim ke nomor pemilik, bukan ke grup.' : 'mati di chat ini.'}`,
+        });
+        continue;
+      }
       if (command === '.ghost' || text.startsWith('.ghost ')) {
         if (!isOwner) continue;
         const action = text.slice(6).trim();
