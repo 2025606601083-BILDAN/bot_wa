@@ -190,11 +190,25 @@ async function start() {
 
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', (update) => {
+  let pairingRequested = false;
+  sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
-      console.log('\nScan QR ini dari HP nomor cadangan: WhatsApp > Perangkat tertaut > Tautkan perangkat\n');
-      qrcode.generate(qr, { small: true });
+      const phoneNumber = String(process.env.PHONE_NUMBER || '').replace(/\D/g, '');
+      if (phoneNumber && !sock.authState.creds.registered && !pairingRequested) {
+        pairingRequested = true;
+        try {
+          const code = await sock.requestPairingCode(phoneNumber);
+          console.log(`\nKode pairing bot: ${code}`);
+          console.log('Di WhatsApp nomor cadangan: Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon, lalu masukkan kode itu.\n');
+        } catch (error) {
+          pairingRequested = false;
+          console.error('Gagal meminta kode pairing:', error.message);
+        }
+      } else if (!phoneNumber) {
+        console.log('\nScan QR ini dari HP nomor cadangan: WhatsApp > Perangkat tertaut > Tautkan perangkat\n');
+        qrcode.generate(qr, { small: true });
+      }
     }
     if (connection === 'open') {
       console.log('Bot tersambung. Tes dari nomor utamamu: kirim .menu, gambar, atau video ke nomor cadangan.');

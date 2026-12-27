@@ -24,6 +24,16 @@ npm install
 npm start
 ```
 
-Scan QR yang muncul dari WhatsApp nomor cadangan melalui menu **Perangkat tertaut > Tautkan perangkat**. Sesudah tersambung, tes bot dari nomor utama dengan mengirim `.menu`, gambar, atau video pendek ke nomor cadangan.
+Scan QR yang muncul dari WhatsApp nomor cadangan melalui menu **Perangkat tertaut > Tautkan perangkat**. Jangan memakai menu Berbagi profil, karena itu untuk kode profil, bukan menautkan perangkat.
+
+Kalau QR di terminal sulit dipindai, jalankan bot dengan nomor cadangan dalam format kode negara tanpa tanda tambah:
+
+```bash
+PHONE_NUMBER=62xxxxxxxxxxx npm start
+```
+
+Terminal akan menampilkan kode pairing. Masukkan kode itu dari WhatsApp nomor cadangan melalui **Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon**.
+
+Sesudah tersambung, tes bot dari nomor utama dengan mengirim `.menu`, gambar, atau video pendek ke nomor cadangan.
 
 Folder `auth_info` berisi sesi WhatsApp bot. Jangan membagikan atau mengunggah folder itu ke GitHub.
