@@ -44,6 +44,29 @@ const PENDING_TTL_MS = 10 * 60 * 1000;
 const MAX_HEAVY_TASKS = 2;
 let activeHeavyTasks = 0;
 const heavyTaskWaiters = [];
+const polls = new Map();
+const DATA_FILE = path.join(__dirname, 'data.json');
+let botData = { birthdays: {} };
+try {
+  botData = JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8'));
+  botData.birthdays ||= {};
+} catch {}
+async function saveBotData() {
+  await fs.writeFile(DATA_FILE, JSON.stringify(botData, null, 2));
+}
+function pollText(poll) {
+  const counts = poll.options.map(() => 0);
+  for (const choice of Object.values(poll.votes)) counts[choice] += 1;
+  const total = Object.keys(poll.votes).length;
+  return [
+    `*Polling: ${poll.question}*`,
+    '',
+    ...poll.options.map((option, index) => `${index + 1}. ${option} - ${counts[index]} suara`),
+    '',
+    `Total pemilih: ${total}`,
+    poll.closed ? 'Polling sudah ditutup.' : 'Ketik .vote nomor untuk memilih. Pilihan bisa diganti.',
+  ].join('\n');
+}
 
 async function acquireHeavyTask() {
   if (activeHeavyTasks < MAX_HEAVY_TASKS) {
@@ -99,6 +122,16 @@ const MENU = [
   '*10. Cari gambar*',
   'Ketik .bot carikan gambar tentang lalu topiknya.',
   'Contoh: .bot carikan saya gambar tentang bumi',
+  '',
+  '*11. Polling cepat*',
+  'Ketik .polling pertanyaan | pilihan 1 | pilihan 2',
+  'Contoh: .polling Makan di mana? | Kantin | Warteg',
+  'Pilih dengan .vote 1, lihat .hasilpolling, tutup dengan .tutuppolling.',
+  '',
+  '*12. Ulang tahun*',
+  'Daftar: .ultah 17-08 Nama',
+  'Lihat daftar: .daftarultah',
+  'Cek hari ini: .ultahhariini',
   '',
   'Di grup, bot hanya membalas perintah yang diawali titik.',
   '',
@@ -811,6 +844,95 @@ async function start() {
             mimetype: 'application/pdf',
             fileName: 'pdf-gabungan.pdf',
             caption: `${pending.buffers.length} PDF berhasil digabung.`,
+          });
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.polling ')) {
+          const parts = rawText.slice(9).split('|').map((part) => part.trim()).filter(Boolean);
+          if (parts.length < 3 || parts.length > 11) {
+            await sock.sendMessage(jid, { text: 'Format polling: .polling pertanyaan | pilihan 1 | pilihan 2. Maksimal 10 pilihan.' });
+            continue;
+          }
+          const poll = { question: parts[0], options: parts.slice(1), votes: {}, closed: false };
+          polls.set(jid, poll);
+          await sock.sendMessage(jid, { text: pollText(poll) });
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.vote ')) {
+          const poll = polls.get(jid);
+          const choice = Number(text.slice(6).trim()) - 1;
+          if (!poll || poll.closed) {
+            await sock.sendMessage(jid, { text: 'Belum ada polling aktif. Buat dengan .polling pertanyaan | pilihan 1 | pilihan 2.' });
+          } else if (!Number.isInteger(choice) || choice < 0 || choice >= poll.options.length) {
+            await sock.sendMessage(jid, { text: `Pilih nomor 1 sampai ${poll.options.length}.` });
+          } else {
+            poll.votes[sender] = choice;
+            await sock.sendMessage(jid, { text: `Pilihanmu tercatat: ${poll.options[choice]}\n\n${pollText(poll)}` });
+          }
+          continue;
+        }
+
+        if (!content?.documentMessage && command === '.hasilpolling') {
+          const poll = polls.get(jid);
+          await sock.sendMessage(jid, { text: poll ? pollText(poll) : 'Belum ada polling di chat ini.' });
+          continue;
+        }
+
+        if (!content?.documentMessage && command === '.tutuppolling') {
+          const poll = polls.get(jid);
+          if (!poll) {
+            await sock.sendMessage(jid, { text: 'Belum ada polling di chat ini.' });
+          } else {
+            poll.closed = true;
+            await sock.sendMessage(jid, { text: pollText(poll) });
+          }
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.ultah ')) {
+          const match = rawText.slice(7).trim().match(/^(\d{1,2})[-\/](\d{1,2})(?:[-\/](\d{4}))?\s+(.+)$/);
+          if (!match) {
+            await sock.sendMessage(jid, { text: 'Format ulang tahun: .ultah 17-08 Nama. Tahun boleh ditambah: .ultah 17-08-2005 Nama.' });
+            continue;
+          }
+          const day = Number(match[1]);
+          const month = Number(match[2]);
+          const year = match[3] ? Number(match[3]) : null;
+          const name = match[4].trim();
+          const check = new Date(Date.UTC(year || 2000, month - 1, day));
+          if (check.getUTCDate() !== day || check.getUTCMonth() !== month - 1) {
+            await sock.sendMessage(jid, { text: 'Tanggal ulang tahunnya tidak valid.' });
+            continue;
+          }
+          botData.birthdays[jid] ||= [];
+          const existing = botData.birthdays[jid].findIndex((item) => item.name.toLowerCase() === name.toLowerCase());
+          const entry = { name, day, month, year };
+          if (existing >= 0) botData.birthdays[jid][existing] = entry;
+          else botData.birthdays[jid].push(entry);
+          await saveBotData();
+          await sock.sendMessage(jid, { text: `Ulang tahun ${name} tersimpan: ${String(day).padStart(2, '0')}-${String(month).padStart(2, '0')}${year ? `-${year}` : ''}.` });
+          continue;
+        }
+
+        if (!content?.documentMessage && command === '.daftarultah') {
+          const list = [...(botData.birthdays[jid] || [])].sort((a, b) => a.month - b.month || a.day - b.day);
+          await sock.sendMessage(jid, {
+            text: list.length
+              ? ['*Daftar ulang tahun*', '', ...list.map((item) => `${String(item.day).padStart(2, '0')}-${String(item.month).padStart(2, '0')} - ${item.name}`)].join('\n')
+              : 'Belum ada ulang tahun tersimpan. Daftar dengan .ultah 17-08 Nama.',
+          });
+          continue;
+        }
+
+        if (!content?.documentMessage && command === '.ultahhariini') {
+          const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+          const today = (botData.birthdays[jid] || []).filter((item) => item.day === now.getDate() && item.month === now.getMonth() + 1);
+          await sock.sendMessage(jid, {
+            text: today.length
+              ? today.map((item) => `Selamat ulang tahun, ${item.name}! Semoga sehat, lancar rezekinya, dan semua rencananya dimudahkan.`).join('\n\n')
+              : 'Tidak ada yang ulang tahun hari ini menurut daftar bot.',
           });
           continue;
         }
