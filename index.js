@@ -133,6 +133,10 @@ const MENU = [
   'Lihat daftar: .daftarultah',
   'Cek hari ini: .ultahhariini',
   '',
+  '*13. Tag semua anggota*',
+  'Admin grup ketik .tagall atau .tagall pesan pengumuman.',
+  'Admin grup ketik .hidetag pesan untuk menyebut semua anggota tanpa daftar nama terlihat.',
+  '',
   'Di grup, bot hanya membalas perintah yang diawali titik.',
   '',
   'Ketik .menu untuk melihat daftar ini lagi.',
@@ -862,6 +866,30 @@ async function start() {
             mimetype: 'application/pdf',
             fileName: 'pdf-gabungan.pdf',
             caption: `${pending.buffers.length} PDF berhasil digabung.`,
+          });
+          continue;
+        }
+
+        if (!content?.documentMessage && (command === '.tagall' || text.startsWith('.tagall ') || command === '.hidetag' || text.startsWith('.hidetag '))) {
+          if (!isGroup) {
+            await sock.sendMessage(jid, { text: 'Perintah tagall hanya bisa dipakai di grup.' });
+            continue;
+          }
+          const metadata = await sock.groupMetadata(jid);
+          const senderParticipant = metadata.participants.find((participant) => participant.id === sender);
+          if (!senderParticipant?.admin) {
+            await sock.sendMessage(jid, { text: 'Hanya admin grup yang bisa memakai tagall.' });
+            continue;
+          }
+          const mentions = metadata.participants.map((participant) => participant.id);
+          const isHideTag = command === '.hidetag' || text.startsWith('.hidetag ');
+          const announcement = rawText.replace(/^\.(tagall|hidetag)\s*/i, '').trim();
+          const visibleMentions = mentions.map((id) => `@${id.split('@')[0]}`).join(' ');
+          await sock.sendMessage(jid, {
+            text: isHideTag
+              ? (announcement || 'Halo semuanya!')
+              : [announcement || 'Halo semuanya!', '', visibleMentions].join('\n'),
+            mentions,
           });
           continue;
         }
