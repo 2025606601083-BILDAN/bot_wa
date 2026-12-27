@@ -28,7 +28,7 @@ const { Exif } = require('wa-sticker-formatter');
 const { PDFDocument } = require('pdf-lib');
 const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
-const { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } = require('docx');
+const { AlignmentType, Document, Footer, HeadingLevel, Packer, PageBreak, PageNumber, Paragraph, TextRun } = require('docx');
 
 const execFileAsync = promisify(execFile);
 
@@ -456,12 +456,28 @@ async function makeMakalahDocx(topic, text) {
     .split(/\s+/)
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
+  const centered = (text, options = {}) => new Paragraph({
+    alignment: AlignmentType.CENTER,
+    spacing: { after: options.after ?? 160 },
+    children: [new TextRun({
+      text,
+      bold: options.bold || false,
+      size: options.size || 24,
+      font: 'Times New Roman',
+    })],
+  });
   const paragraphs = [
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 360 },
-      children: [new TextRun({ text: title, bold: true, size: 32, font: 'Times New Roman' })],
-    }),
+    centered('MAKALAH', { bold: true, size: 32, after: 720 }),
+    centered(title, { bold: true, size: 28, after: 720 }),
+    centered('[LOGO UNIVERSITAS]', { after: 720 }),
+    centered('Disusun oleh:', { after: 240 }),
+    centered('Nama: [isi nama]'),
+    centered('NPM: [isi NPM]'),
+    centered('Mata Kuliah: [isi mata kuliah]'),
+    centered('Dosen Pengampu: [isi nama dosen]', { after: 720 }),
+    centered('[NAMA UNIVERSITAS]', { bold: true }),
+    centered('[TAHUN]', { after: 0 }),
+    new Paragraph({ children: [new PageBreak()] }),
   ];
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim();
@@ -482,6 +498,14 @@ async function makeMakalahDocx(topic, text) {
   }
   const document = new Document({
     sections: [{
+      footers: {
+        default: new Footer({
+          children: [new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [new TextRun({ children: [PageNumber.CURRENT], font: 'Times New Roman', size: 20 })],
+          })],
+        }),
+      },
       properties: {
         page: {
           margin: { top: 1701, right: 1417, bottom: 1701, left: 1701 },
