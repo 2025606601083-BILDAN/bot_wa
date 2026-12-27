@@ -45,6 +45,7 @@ const MAX_HEAVY_TASKS = 2;
 let activeHeavyTasks = 0;
 const heavyTaskWaiters = [];
 const polls = new Map();
+let ghostMode = false;
 const DATA_FILE = path.join(__dirname, 'data.json');
 let botData = { birthdays: {} };
 try {
@@ -795,6 +796,22 @@ async function start() {
       const text = getText(content);
       const command = text.replace(/[.!]+$/, '');
       const hasPendingSound = pendingSoundImages.has(stateKey);
+      const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
+      const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
+      const isOwner = Boolean(ownerNumber && senderNumber === ownerNumber);
+      if (command === '.ghost' || text.startsWith('.ghost ')) {
+        if (!isOwner) continue;
+        const action = text.slice(6).trim();
+        if (action === 'on' || action === 'aktif') ghostMode = true;
+        else if (action === 'off' || action === 'mati') ghostMode = false;
+        else if (action && action !== 'status') {
+          await sock.sendMessage(jid, { text: 'Pakai .ghost on, .ghost off, atau .ghost status.' });
+          continue;
+        }
+        await sock.sendMessage(jid, { text: `Mode ghost ${ghostMode ? 'aktif. Bot diam untuk semua orang selain kamu.' : 'mati. Bot membalas seperti biasa.'}` });
+        continue;
+      }
+      if (ghostMode && !isOwner) continue;
       if (isGroup && !text.startsWith('.') && !(content?.audioMessage && hasPendingSound)) continue;
       cleanExpired(pendingSoundImages);
       cleanExpired(pendingPdfMerges);
