@@ -391,6 +391,7 @@ async function start() {
   sock.ev.on('creds.update', saveCreds);
 
   let pairingRequested = false;
+  let reconnectScheduled = false;
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
@@ -415,11 +416,21 @@ async function start() {
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
-      if (code !== DisconnectReason.loggedOut) {
-        console.log('Sambungan putus, menyambung lagi...');
-        start();
-      } else {
-        console.log('Sesi keluar. Hapus folder auth_info lalu npm start lagi untuk scan ulang.');
+      console.log(`Sambungan putus dengan kode ${code || 'tidak diketahui'}.`);
+      if (code === DisconnectReason.loggedOut) {
+        console.log('Sesi keluar. Hapus folder auth_info lalu npm start lagi untuk pairing ulang.');
+        return;
+      }
+      if (code === DisconnectReason.connectionReplaced) {
+        console.log('Sambungan digantikan proses bot lain. Proses ini berhenti supaya tidak dobel.');
+        return;
+      }
+      if (!reconnectScheduled) {
+        reconnectScheduled = true;
+        console.log('Menyambung lagi dalam 5 detik...');
+        setTimeout(() => {
+          start().catch((error) => console.error('Gagal menyambung lagi:', error.message));
+        }, 5000);
       }
     }
   });
