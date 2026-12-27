@@ -386,6 +386,11 @@ async function start() {
     auth: state,
     logger: pino({ level: 'silent' }),
     browser: ['BotBildan', 'Chrome', '1.0'],
+    syncFullHistory: false,
+    markOnlineOnConnect: false,
+    connectTimeoutMs: 60000,
+    keepAliveIntervalMs: 10000,
+    retryRequestDelayMs: 2000,
   });
 
   sock.ev.on('creds.update', saveCreds);
