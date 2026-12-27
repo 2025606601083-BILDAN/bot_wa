@@ -455,7 +455,7 @@ async function makeMakalahDocx(topic, text, details = {}) {
   const cleanTopic = topic.replace(/^dengan judul\s+/i, '').trim();
   const title = cleanTopic
     .split(/\s+/)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .map((word) => ['ai','it','sdm','umkm'].includes(word.toLowerCase()) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
     .join(' ');
   const centered = (text, options = {}) => new Paragraph({
     alignment: AlignmentType.CENTER,
@@ -492,6 +492,7 @@ async function makeMakalahDocx(topic, text, details = {}) {
       children: [new TextRun({
         text: line,
         bold: isHeading,
+        color: '000000',
         size: 24,
         font: 'Times New Roman',
       })],
@@ -500,6 +501,7 @@ async function makeMakalahDocx(topic, text, details = {}) {
   const document = new Document({
     sections: [{
       footers: {
+        first: new Footer({ children: [] }),
         default: new Footer({
           children: [new Paragraph({
             alignment: AlignmentType.CENTER,
@@ -508,6 +510,7 @@ async function makeMakalahDocx(topic, text, details = {}) {
         }),
       },
       properties: {
+        titlePage: true,
         page: {
           margin: { top: 1701, right: 1417, bottom: 1701, left: 1701 },
         },
