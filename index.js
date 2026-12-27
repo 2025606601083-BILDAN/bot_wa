@@ -346,6 +346,7 @@ async function askOpenRouter(prompt) {
       model,
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.4,
+      max_tokens: 8000,
     }),
     signal: AbortSignal.timeout(120000),
   });
@@ -377,7 +378,7 @@ async function askGemini(prompt) {
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4 },
+        generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
       }),
       signal: AbortSignal.timeout(120000),
     },
