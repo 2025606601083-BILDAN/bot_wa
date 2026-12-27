@@ -2,6 +2,8 @@
 // Fitur:
 // - Kirim gambar -> stiker biasa
 // - Kirim video -> stiker bergerak dengan suara asli video
+// - Gambar caption .suara lalu voice note -> stiker bersuara
+// - Gabung/pecah PDF, ringkas dan rapikan dokumen dengan Gemini
 // - .menu dan .ping
 // Jalankan dengan nomor CADANGAN: npm install && npm start, lalu scan QR.
 
@@ -22,6 +24,9 @@ const sharp = require('sharp');
 const qrcode = require('qrcode-terminal');
 const pino = require('pino');
 const { Exif } = require('wa-sticker-formatter');
+const { PDFDocument } = require('pdf-lib');
+const mammoth = require('mammoth');
+const { PDFParse } = require('pdf-parse');
 
 const execFileAsync = promisify(execFile);
 
@@ -29,17 +34,32 @@ const MAX_VIDEO_SECONDS = 10;
 const MAX_STICKER_BYTES = 950 * 1024;
 const MAX_SOUND_BYTES = 950 * 1024;
 
+const pendingSoundImages = new Map();
+const pendingPdfMerges = new Map();
+const PENDING_TTL_MS = 10 * 60 * 1000;
+
 const MENU = [
-  '*Bot Stiker Bildan*',
+  '*Bot Bildan*',
   '',
-  'Kirim *gambar* → kubalas jadi stiker biasa.',
-  'Kirim *video* → kubalas jadi stiker bergerak dengan suara asli video.',
+  '*Stiker*',
+  'Kirim gambar → stiker biasa.',
+  'Kirim video → stiker bergerak bersuara, maksimal 10 detik pertama.',
+  'Kirim gambar dengan caption .suara, lalu kirim voice note → stiker bersuara buatanmu.',
   '',
-  'Video yang dipakai maksimal 10 detik pertama.',
-  'Suara stiker diputar dengan mengetuk ikon suara pada stiker.',
+  '*Dokumen*',
+  'Kirim PDF dengan caption .gabung satu per satu, lalu ketik .selesai → PDF gabungan.',
+  'Kirim PDF dengan caption .pecah 1-3 → ambil halaman 1 sampai 3.',
+  'Kirim dokumen PDF/DOCX/TXT dengan caption .ringkas → ringkasan Gemini.',
+  'Kirim dokumen dengan caption .rapikan → teks dirapikan Gemini.',
+  '',
+  '*AI*',
+  '.ai pertanyaanmu',
+  '.rapikan teks yang mau dirapikan',
+  '.makalah topik makalahmu → kerangka dan draf awal',
   '',
   '.menu — tampilkan menu ini',
   '.ping — cek bot hidup',
+  '.batal — batalkan proses gabung PDF atau stiker suara yang menunggu',
 ].join('\n');
 
 async function run(command, args) {
@@ -169,15 +189,182 @@ async function makeSoundSticker(buffer) {
   }
 }
 
-function getText(content) {
+async function makeImageVoiceSticker(imageBuffer, audioBuffer) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-wa-'));
+  const imagePath = path.join(dir, 'image.png');
+  const audioPath = path.join(dir, 'input-audio');
+  const stickerPath = path.join(dir, 'sticker.webp');
+  const soundPath = path.join(dir, 'sound.ogg');
+
+  try {
+    const png = await sharp(imageBuffer, { animated: false })
+      .rotate()
+      .resize(1024, 1024, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .png()
+      .toBuffer();
+    await fs.writeFile(imagePath, png);
+    await fs.writeFile(audioPath, audioBuffer);
+
+    const { duration, hasAudio } = await probeVideo(audioPath);
+    if (!duration || !hasAudio) throw new Error('Voice note tidak bisa dibaca.');
+    const seconds = Math.min(duration, MAX_VIDEO_SECONDS);
+
+    await run('ffmpeg', [
+      '-y',
+      '-loop', '1',
+      '-i', imagePath,
+      '-t', String(seconds),
+      '-an',
+      '-vf', `zoompan=z='1+0.0005*on':d=${Math.max(1, Math.round(seconds * 5))}:s=512x512:fps=5,format=yuva420p`,
+      '-c:v', 'libwebp_anim',
+      '-loop', '0',
+      '-q:v', '60',
+      '-compression_level', '6',
+      stickerPath,
+    ]);
+
+    const sticker = await addStickerMetadata(await fs.readFile(stickerPath));
+    if (sticker.length > MAX_STICKER_BYTES) {
+      throw new Error('Stiker gambar terlalu besar. Coba gambar yang lebih sederhana.');
+    }
+    const sound = await extractSound(audioPath, soundPath, seconds);
+    return { sticker, sound, trimmed: duration > MAX_VIDEO_SECONDS };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
+function cleanExpired(map) {
+  const now = Date.now();
+  for (const [key, value] of map) {
+    if (value.expiresAt <= now) map.delete(key);
+  }
+}
+
+async function askGemini(prompt) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('Fitur AI belum aktif. GEMINI_API_KEY belum dipasang di server.');
+  }
+  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.4 },
+      }),
+      signal: AbortSignal.timeout(120000),
+    },
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = data.error?.message || `Gemini menolak permintaan (${response.status}).`;
+    throw new Error(message);
+  }
+  const text = (data.candidates?.[0]?.content?.parts || [])
+    .map((part) => part.text || '')
+    .join('')
+    .trim();
+  if (!text) throw new Error('Gemini tidak memberi jawaban. Coba lagi sebentar lagi.');
+  return text;
+}
+
+async function extractDocumentText(buffer, fileName = '', mimetype = '') {
+  const lowerName = fileName.toLowerCase();
+  if (lowerName.endsWith('.pdf') || mimetype.includes('pdf')) {
+    const parser = new PDFParse({ data: buffer });
+    try {
+      const result = await parser.getText();
+      return result.text || '';
+    } finally {
+      await parser.destroy().catch(() => {});
+    }
+  }
+  if (lowerName.endsWith('.docx') || mimetype.includes('wordprocessingml')) {
+    const result = await mammoth.extractRawText({ buffer });
+    return result.value || '';
+  }
+  if (lowerName.endsWith('.txt') || lowerName.endsWith('.md') || mimetype.startsWith('text/')) {
+    return buffer.toString('utf8');
+  }
+  throw new Error('Format dokumen belum didukung. Kirim PDF, DOCX, TXT, atau MD.');
+}
+
+async function mergePdfs(buffers) {
+  const merged = await PDFDocument.create();
+  for (const buffer of buffers) {
+    const source = await PDFDocument.load(buffer);
+    const pages = await merged.copyPages(source, source.getPageIndices());
+    for (const page of pages) merged.addPage(page);
+  }
+  return Buffer.from(await merged.save());
+}
+
+function parsePageRange(spec, pageCount) {
+  const match = String(spec || '').trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+  if (!match) throw new Error('Tulis halaman seperti .pecah 2 atau .pecah 1-3.');
+  const start = Number(match[1]);
+  const end = Number(match[2] || match[1]);
+  if (start < 1 || end < start || end > pageCount) {
+    throw new Error(`Halaman tidak valid. PDF ini mempunyai ${pageCount} halaman.`);
+  }
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index - 1);
+}
+
+async function splitPdf(buffer, spec) {
+  const source = await PDFDocument.load(buffer);
+  const indices = parsePageRange(spec, source.getPageCount());
+  const output = await PDFDocument.create();
+  const pages = await output.copyPages(source, indices);
+  for (const page of pages) output.addPage(page);
+  return Buffer.from(await output.save());
+}
+
+async function sendLongText(sock, jid, text, fileName) {
+  if (text.length <= 3500) {
+    await sock.sendMessage(jid, { text });
+    return;
+  }
+  await sock.sendMessage(jid, {
+    document: Buffer.from(text, 'utf8'),
+    mimetype: 'text/plain',
+    fileName,
+    caption: 'Hasilnya panjang, kukirim sebagai file teks supaya rapi.',
+  });
+}
+
+function getRawText(content) {
   return (
     content?.conversation ||
     content?.extendedTextMessage?.text ||
     content?.imageMessage?.caption ||
     content?.videoMessage?.caption ||
     content?.documentMessage?.caption ||
+    content?.audioMessage?.caption ||
     ''
-  ).trim().toLowerCase();
+  ).trim();
+}
+
+function getText(content) {
+  return getRawText(content).toLowerCase();
+}
+
+async function downloadBuffer(sock, msg) {
+  return downloadMediaMessage(
+    msg,
+    'buffer',
+    {},
+    { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage },
+  );
 }
 
 async function start() {
@@ -232,7 +419,10 @@ async function start() {
       if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
 
       const content = normalizeMessageContent(msg.message);
+      const rawText = getRawText(content);
       const text = getText(content);
+      cleanExpired(pendingSoundImages);
+      cleanExpired(pendingPdfMerges);
 
       try {
         if (text === '.menu' || text === 'menu') {
@@ -245,13 +435,181 @@ async function start() {
           continue;
         }
 
-        if (content?.imageMessage) {
-          const buffer = await downloadMediaMessage(
-            msg,
-            'buffer',
-            {},
-            { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage },
+        if (text === '.batal') {
+          pendingSoundImages.delete(jid);
+          pendingPdfMerges.delete(jid);
+          await sock.sendMessage(jid, { text: 'Proses yang menunggu sudah dibatalkan.' });
+          continue;
+        }
+
+        if (text === '.selesai') {
+          const pending = pendingPdfMerges.get(jid);
+          if (!pending || pending.buffers.length < 2) {
+            await sock.sendMessage(jid, {
+              text: 'Kirim minimal dua PDF dengan caption .gabung, lalu ketik .selesai.',
+            });
+            continue;
+          }
+          pendingPdfMerges.delete(jid);
+          await sock.sendMessage(jid, { text: 'Sebentar, PDF-nya sedang kugabung...' });
+          const merged = await mergePdfs(pending.buffers);
+          await sock.sendMessage(jid, {
+            document: merged,
+            mimetype: 'application/pdf',
+            fileName: 'pdf-gabungan.pdf',
+            caption: `${pending.buffers.length} PDF berhasil digabung.`,
+          });
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.ai ')) {
+          const question = rawText.slice(4).trim();
+          await sock.sendMessage(jid, { text: 'Sebentar, Gemini sedang berpikir...' });
+          const answer = await askGemini(
+            `Jawab dalam Bahasa Indonesia yang jelas dan ringkas. Pertanyaan: ${question}`,
           );
+          await sendLongText(sock, jid, answer, 'jawaban-ai.txt');
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.rapikan ')) {
+          const source = rawText.slice(9).trim();
+          await sock.sendMessage(jid, { text: 'Sebentar, teksnya sedang kurapikan...' });
+          const answer = await askGemini([
+            'Rapikan teks berikut dalam Bahasa Indonesia baku dan ilmiah.',
+            'Perbaiki ejaan, tanda baca, dan kalimat yang berantakan tanpa mengubah makna.',
+            'Jangan menambah data, angka, kutipan, atau daftar pustaka karangan.',
+            'Kembalikan hanya teks hasil rapian.',
+            '',
+            source,
+          ].join('\n'));
+          await sendLongText(sock, jid, answer, 'teks-rapi.txt');
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.makalah ')) {
+          const topic = rawText.slice(9).trim();
+          await sock.sendMessage(jid, { text: 'Sebentar, kerangka makalahnya sedang kususun...' });
+          const answer = await askGemini([
+            `Buat kerangka dan draf awal makalah Bahasa Indonesia tentang: ${topic}`,
+            'Susun judul, pendahuluan, rumusan masalah, tujuan, pembahasan per subbab, kesimpulan, dan saran.',
+            'Tulis dengan bahasa ilmiah yang mudah dipahami dan bisa dijelaskan kembali oleh mahasiswa.',
+            'Jangan mengarang data, angka, nama peneliti, kutipan, atau daftar pustaka.',
+            'Tandai bagian yang perlu diisi sumber asli dengan [isi sumber].',
+          ].join('\n'));
+          await sendLongText(sock, jid, answer, 'draf-makalah.txt');
+          continue;
+        }
+
+        if (content?.audioMessage) {
+          const pending = pendingSoundImages.get(jid);
+          if (!pending) {
+            await sock.sendMessage(jid, {
+              text: 'Kirim gambar dulu dengan caption .suara, sesudah itu kirim voice note-nya.',
+            });
+            continue;
+          }
+          pendingSoundImages.delete(jid);
+          await sock.sendMessage(jid, { text: 'Sebentar, gambar dan suaramu sedang kugabung jadi stiker...' });
+          const audioBuffer = await downloadBuffer(sock, msg);
+          const result = await makeImageVoiceSticker(pending.buffer, audioBuffer);
+          try {
+            await sock.sendMessage(jid, { sticker: result.sticker, sound: result.sound });
+          } catch (error) {
+            console.error('Gagal mengirim stiker gambar bersuara:', error.message);
+            await sock.sendMessage(jid, { sticker: result.sticker });
+            await sock.sendMessage(jid, {
+              text: 'Stikernya jadi, tetapi suaranya belum bisa dikirim ke akun ini.',
+            });
+          }
+          if (result.trimmed) {
+            await sock.sendMessage(jid, { text: 'Suara dipotong menjadi 10 detik pertama.' });
+          }
+          continue;
+        }
+
+        if (content?.documentMessage) {
+          const doc = content.documentMessage;
+          const fileName = doc.fileName || 'dokumen';
+          const mimetype = doc.mimetype || '';
+
+          if (text === '.gabung') {
+            if (!fileName.toLowerCase().endsWith('.pdf') && !mimetype.includes('pdf')) {
+              throw new Error('Yang bisa digabung hanya file PDF.');
+            }
+            const buffer = await downloadBuffer(sock, msg);
+            const pending = pendingPdfMerges.get(jid) || { buffers: [], expiresAt: 0 };
+            pending.buffers.push(buffer);
+            pending.expiresAt = Date.now() + PENDING_TTL_MS;
+            pendingPdfMerges.set(jid, pending);
+            await sock.sendMessage(jid, {
+              text: `PDF ke-${pending.buffers.length} diterima. Kirim PDF berikutnya dengan caption .gabung, atau ketik .selesai.`,
+            });
+            continue;
+          }
+
+          if (text.startsWith('.pecah')) {
+            const buffer = await downloadBuffer(sock, msg);
+            const output = await splitPdf(buffer, text.slice(6).trim());
+            await sock.sendMessage(jid, {
+              document: output,
+              mimetype: 'application/pdf',
+              fileName: 'pdf-pecahan.pdf',
+              caption: 'Halaman PDF berhasil diambil.',
+            });
+            continue;
+          }
+
+          if (text === '.ringkas' || text === '.rapikan') {
+            await sock.sendMessage(jid, { text: 'Sebentar, dokumennya sedang kubaca...' });
+            const buffer = await downloadBuffer(sock, msg);
+            const source = (await extractDocumentText(buffer, fileName, mimetype)).trim();
+            if (!source) throw new Error('Teks dokumen tidak terbaca. Mungkin dokumennya hasil scan gambar.');
+            const limited = source.slice(0, 60000);
+            const prompt = text === '.ringkas'
+              ? [
+                  'Ringkas dokumen berikut dalam Bahasa Indonesia.',
+                  'Tulis poin utama, kesimpulan, dan hal penting yang perlu diingat.',
+                  'Jangan menambah fakta di luar dokumen.',
+                  '',
+                  limited,
+                ].join('\n')
+              : [
+                  'Rapikan dokumen berikut dalam Bahasa Indonesia baku dan ilmiah.',
+                  'Perbaiki ejaan, tanda baca, paragraf, dan kalimat tanpa mengubah makna.',
+                  'Jangan menambah data, angka, kutipan, atau daftar pustaka karangan.',
+                  'Kembalikan hanya teks hasil rapian.',
+                  '',
+                  limited,
+                ].join('\n');
+            const answer = await askGemini(prompt);
+            await sendLongText(
+              sock,
+              jid,
+              answer,
+              text === '.ringkas' ? 'ringkasan-dokumen.txt' : 'dokumen-rapi.txt',
+            );
+            continue;
+          }
+
+          await sock.sendMessage(jid, {
+            text: 'Dokumen diterima. Pakai caption .gabung, .pecah 1-3, .ringkas, atau .rapikan. Ketik .menu untuk panduan.',
+          });
+          continue;
+        }
+
+        if (content?.imageMessage) {
+          const buffer = await downloadBuffer(sock, msg);
+          if (text === '.suara') {
+            pendingSoundImages.set(jid, {
+              buffer,
+              expiresAt: Date.now() + PENDING_TTL_MS,
+            });
+            await sock.sendMessage(jid, {
+              text: 'Gambar diterima. Sekarang kirim voice note atau audio maksimal 10 detik.',
+            });
+            continue;
+          }
           const sticker = await imageToSticker(buffer);
           await sock.sendMessage(jid, { sticker });
           continue;
@@ -259,12 +617,7 @@ async function start() {
 
         if (content?.videoMessage) {
           await sock.sendMessage(jid, { text: 'Sebentar, videonya sedang kubuat jadi stiker bersuara...' });
-          const buffer = await downloadMediaMessage(
-            msg,
-            'buffer',
-            {},
-            { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage },
-          );
+          const buffer = await downloadBuffer(sock, msg);
           const result = await makeSoundSticker(buffer);
 
           if (result.sound) {
@@ -296,7 +649,7 @@ async function start() {
       } catch (error) {
         console.error('Gagal memproses pesan:', error);
         await sock.sendMessage(jid, {
-          text: `Maaf, gagal membuat stiker. ${error.message || 'Coba kirim gambar atau video lain ya.'}`,
+          text: `Maaf, gagal memproses. ${error.message || 'Coba lagi ya.'}`,
         }).catch(() => {});
       }
     }

@@ -1,9 +1,14 @@
 # Bot WhatsApp Stiker Bildan
 
-Bot WhatsApp pribadi untuk membuat stiker:
+Bot WhatsApp pribadi Bildan:
 
 - Kirim gambar, bot membalas stiker biasa.
 - Kirim video, bot membalas stiker bergerak dengan suara asli video.
+- Kirim gambar dengan caption `.suara`, lalu voice note, bot membalas stiker bersuara.
+- Kirim PDF dengan caption `.gabung` satu per satu, lalu `.selesai`, bot membalas PDF gabungan.
+- Kirim PDF dengan caption `.pecah 1-3`, bot mengambil halaman tersebut.
+- Kirim PDF, DOCX, TXT, atau MD dengan caption `.ringkas` atau `.rapikan`, bot memakai Gemini.
+- `.ai pertanyaan`, `.rapikan teks`, dan `.makalah topik` memakai Gemini.
 - `.menu` menampilkan menu.
 - `.ping` memeriksa bot hidup.
 
@@ -35,5 +40,16 @@ PHONE_NUMBER=62xxxxxxxxxxx npm start
 Terminal akan menampilkan kode pairing. Masukkan kode itu dari WhatsApp nomor cadangan melalui **Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon**.
 
 Sesudah tersambung, tes bot dari nomor utama dengan mengirim `.menu`, gambar, atau video pendek ke nomor cadangan.
+
+## Mengaktifkan AI Gemini
+
+Buat file `.env` di server, jangan unggah ke GitHub:
+
+```bash
+GEMINI_API_KEY=isi_api_key_gemini
+GEMINI_MODEL=gemini-3.8-flash
+```
+
+Jangan mengirim API key lewat chat. File `.env` sudah masuk `.gitignore`.
 
 Folder `auth_info` berisi sesi WhatsApp bot. Jangan membagikan atau mengunggah folder itu ke GitHub.
