@@ -810,7 +810,12 @@ async function start() {
           };
           await sock.sendMessage(jid, { text: 'Sebentar, kerangka makalahnya sedang kususun...' });
           const answer = await askGemini([
-            `Buat kerangka dan draf awal makalah Bahasa Indonesia tentang: ${topic}`,
+            `Buatkan saya makalah lengkap untuk mahasiswa dengan judul: ${topic}`,
+            'Isi harus baik, mendalam, terstruktur rapi, dan lengkap sesuai struktur makalah resmi.',
+            'Gunakan materi terbaik yang kamu ketahui, jelaskan konsep, contoh nyata, analisis, dampak, tantangan, dan solusi secara runtut.',
+            'Struktur wajib: BAB I PENDAHULUAN berisi 1.1 Latar Belakang, 1.2 Rumusan Masalah, 1.3 Tujuan Penulisan, dan 1.4 Manfaat Penulisan.',
+            'BAB II PEMBAHASAN berisi minimal empat subbab yang relevan dengan judul.',
+            'BAB III PENUTUP berisi 3.1 Kesimpulan dan 3.2 Saran, lalu DAFTAR PUSTAKA.',
             'Susun BAB I PENDAHULUAN, BAB II PEMBAHASAN, BAB III PENUTUP, dan DAFTAR PUSTAKA.',
             'Setiap subbab wajib berisi minimal 3 sampai 5 paragraf lengkap, bukan hanya kerangka atau poin singkat.',
             'Targetkan isi makalah 2.500 sampai 4.000 kata dengan pembahasan mendalam, contoh, dampak positif, dampak negatif, tantangan, dan solusi.',
