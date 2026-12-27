@@ -8,6 +8,7 @@
 // Jalankan dengan nomor CADANGAN: npm install && npm start, lalu scan QR.
 
 const fs = require('fs/promises');
+const fsSync = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
@@ -28,7 +29,7 @@ const { Exif } = require('wa-sticker-formatter');
 const { PDFDocument } = require('pdf-lib');
 const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
-const { AlignmentType, Document, Footer, HeadingLevel, Packer, PageBreak, PageNumber, Paragraph, TextRun } = require('docx');
+const { AlignmentType, Document, Footer, HeadingLevel, ImageRun, Packer, PageBreak, PageNumber, Paragraph, TextRun } = require('docx');
 
 const execFileAsync = promisify(execFile);
 
@@ -93,7 +94,7 @@ const MENU = [
   '',
   '*9. Bantu makalah*',
   'Ketik .makalah lalu topiknya.',
-  'Contoh: .makalah dampak media sosial bagi mahasiswa',
+  'Contoh: .makalah dampak media sosial bagi mahasiswa | nama | NPM | mata kuliah | dosen',
   '',
   '*10. Cari gambar*',
   'Ketik .bot carikan gambar tentang lalu topiknya.',
@@ -450,7 +451,7 @@ async function splitPdf(buffer, spec) {
   return Buffer.from(await output.save());
 }
 
-async function makeMakalahDocx(topic, text) {
+async function makeMakalahDocx(topic, text, details = {}) {
   const cleanTopic = topic.replace(/^dengan judul\s+/i, '').trim();
   const title = cleanTopic
     .split(/\s+/)
@@ -469,14 +470,24 @@ async function makeMakalahDocx(topic, text) {
   const paragraphs = [
     centered('MAKALAH', { bold: true, size: 32, after: 720 }),
     centered(title, { bold: true, size: 28, after: 720 }),
-    centered('[LOGO UNIVERSITAS]', { after: 720 }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 720 },
+      children: fsSync.existsSync(path.join(__dirname, 'assets', 'logo-umpri.png'))
+        ? [new ImageRun({
+          data: fsSync.readFileSync(path.join(__dirname, 'assets', 'logo-umpri.png')),
+          transformation: { width: 150, height: 143 },
+          type: 'png',
+        })]
+        : [new TextRun({ text: '[LOGO UNIVERSITAS]', font: 'Times New Roman', size: 24 })],
+    }),
     centered('Disusun oleh:', { after: 240 }),
-    centered('Nama: [isi nama]'),
-    centered('NPM: [isi NPM]'),
-    centered('Mata Kuliah: [isi mata kuliah]'),
-    centered('Dosen Pengampu: [isi nama dosen]', { after: 720 }),
-    centered('[NAMA UNIVERSITAS]', { bold: true }),
-    centered('[TAHUN]', { after: 0 }),
+    centered(`Nama: ${details.name || '[isi nama]'}`),
+    centered(`NPM: ${details.npm || '[isi NPM]'}`),
+    centered(`Mata Kuliah: ${details.course || '[isi mata kuliah]'}`),
+    centered(`Dosen Pengampu: ${details.lecturer || '[isi nama dosen]'}`, { after: 720 }),
+    centered('UNIVERSITAS MUHAMMADIYAH PRINGSEWU', { bold: true }),
+    centered(String(new Date().getFullYear()), { after: 0 }),
     new Paragraph({ children: [new PageBreak()] }),
   ];
   for (const rawLine of text.split(/\r?\n/)) {
@@ -753,7 +764,14 @@ async function start() {
         }
 
         if (!content?.documentMessage && text.startsWith('.makalah ')) {
-          const topic = rawText.slice(9).trim();
+          const parts = rawText.slice(9).split('|').map((part) => part.trim());
+          const topic = parts[0];
+          const details = {
+            name: parts[1],
+            npm: parts[2],
+            course: parts[3],
+            lecturer: parts[4],
+          };
           await sock.sendMessage(jid, { text: 'Sebentar, kerangka makalahnya sedang kususun...' });
           const answer = await askGemini([
             `Buat kerangka dan draf awal makalah Bahasa Indonesia tentang: ${topic}`,
@@ -762,7 +780,7 @@ async function start() {
             'Jangan mengarang data, angka, nama peneliti, kutipan, atau daftar pustaka.',
             'Tandai bagian yang perlu diisi sumber asli dengan [isi sumber].',
           ].join('\n'));
-          const docx = await makeMakalahDocx(topic, answer);
+          const docx = await makeMakalahDocx(topic, answer, details);
           await sock.sendMessage(jid, {
             document: docx,
             mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
