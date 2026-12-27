@@ -509,10 +509,14 @@ async function makeMakalahDocx(topic, text, details = {}) {
       hasBibliography = true;
       paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
     }
+    if (/^BAB\s+(II|III|IV|V)\b/i.test(line)) {
+      paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
+    }
     paragraphs.push(new Paragraph({
       heading: isHeading ? HeadingLevel.HEADING_2 : undefined,
       alignment: isChapter ? AlignmentType.CENTER : AlignmentType.JUSTIFY,
       spacing: { line: 360, after: 160 },
+      indent: isHeading ? undefined : { firstLine: 720 },
       children: [new TextRun({
         text: line,
         bold: isHeading,
@@ -549,6 +553,7 @@ async function makeMakalahDocx(topic, text, details = {}) {
       properties: {
         titlePage: true,
         page: {
+          size: { width: 11906, height: 16838 },
           margin: { top: 1701, right: 1417, bottom: 1701, left: 1701 },
         },
       },
