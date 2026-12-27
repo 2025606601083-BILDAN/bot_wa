@@ -480,14 +480,37 @@ async function makeMakalahDocx(topic, text, details = {}) {
     centered(String(new Date().getFullYear()), { after: 0 }),
     new Paragraph({ children: [new PageBreak()] }),
   ];
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim();
-    if (!line) continue;
-    const isHeading = /^(BAB\s+[IVX0-9]+|[A-Z][A-Z\s]{5,}|\d+(\.\d+)*\.?\s+[A-Z])/.test(line)
-      && line.length <= 100;
+  const cleanLines = text.split(/\r?\n/)
+    .map((rawLine) => rawLine.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim())
+    .filter(Boolean);
+  const headingPattern = /^(BAB\s+[IVX0-9]+|[A-Z][A-Z\s]{5,}|\d+(\.\d+)*\.?\s+[A-Z])/;
+  const tocHeadings = cleanLines.filter((line) => headingPattern.test(line) && line.length <= 100);
+  paragraphs.push(centered('DAFTAR ISI', { bold: true, size: 28, after: 360 }));
+  for (const heading of tocHeadings) {
+    paragraphs.push(new Paragraph({
+      spacing: { line: 360, after: 80 },
+      children: [new TextRun({ text: heading, font: 'Times New Roman', size: 24 })],
+    }));
+  }
+  if (!tocHeadings.some((heading) => /DAFTAR PUSTAKA/i.test(heading))) {
+    paragraphs.push(new Paragraph({
+      spacing: { line: 360, after: 80 },
+      children: [new TextRun({ text: 'DAFTAR PUSTAKA', font: 'Times New Roman', size: 24 })],
+    }));
+  }
+  paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
+
+  let hasBibliography = false;
+  for (const line of cleanLines) {
+    const isHeading = headingPattern.test(line) && line.length <= 100;
+    const isChapter = /^BAB\s+[IVX0-9]+/i.test(line) || /^DAFTAR PUSTAKA$/i.test(line);
+    if (/^DAFTAR PUSTAKA$/i.test(line)) {
+      hasBibliography = true;
+      paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
+    }
     paragraphs.push(new Paragraph({
       heading: isHeading ? HeadingLevel.HEADING_2 : undefined,
-      alignment: isHeading ? AlignmentType.LEFT : AlignmentType.JUSTIFY,
+      alignment: isChapter ? AlignmentType.CENTER : AlignmentType.JUSTIFY,
       spacing: { line: 360, after: 160 },
       children: [new TextRun({
         text: line,
@@ -495,6 +518,19 @@ async function makeMakalahDocx(topic, text, details = {}) {
         color: '000000',
         size: 24,
         font: 'Times New Roman',
+      })],
+    }));
+  }
+  if (!hasBibliography) {
+    paragraphs.push(new Paragraph({ children: [new PageBreak()] }));
+    paragraphs.push(centered('DAFTAR PUSTAKA', { bold: true, size: 28, after: 360 }));
+    paragraphs.push(new Paragraph({
+      alignment: AlignmentType.JUSTIFY,
+      spacing: { line: 360, after: 160 },
+      children: [new TextRun({
+        text: '[Isi daftar pustaka dari sumber asli yang digunakan.]',
+        font: 'Times New Roman',
+        size: 24,
       })],
     }));
   }
@@ -769,7 +805,9 @@ async function start() {
           await sock.sendMessage(jid, { text: 'Sebentar, kerangka makalahnya sedang kususun...' });
           const answer = await askGemini([
             `Buat kerangka dan draf awal makalah Bahasa Indonesia tentang: ${topic}`,
-            'Susun judul, pendahuluan, rumusan masalah, tujuan, pembahasan per subbab, kesimpulan, dan saran.',
+            'Susun BAB I PENDAHULUAN, BAB II PEMBAHASAN, BAB III PENUTUP, dan DAFTAR PUSTAKA.',
+            'Setiap subbab wajib berisi minimal 3 sampai 5 paragraf lengkap, bukan hanya kerangka atau poin singkat.',
+            'Targetkan isi makalah 2.500 sampai 4.000 kata dengan pembahasan mendalam, contoh, dampak positif, dampak negatif, tantangan, dan solusi.',
             'Tulis dengan bahasa ilmiah yang mudah dipahami dan bisa dijelaskan kembali oleh mahasiswa.',
             'Jangan mengarang data, angka, nama peneliti, kutipan, atau daftar pustaka.',
             'Tandai bagian yang perlu diisi sumber asli dengan [isi sumber].',
