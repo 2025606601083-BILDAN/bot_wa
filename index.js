@@ -46,6 +46,7 @@ let activeHeavyTasks = 0;
 const heavyTaskWaiters = [];
 const polls = new Map();
 let ghostMode = false;
+const ghostChats = new Set();
 const DATA_FILE = path.join(__dirname, 'data.json');
 let botData = { birthdays: {} };
 try {
@@ -802,16 +803,21 @@ async function start() {
       if (command === '.ghost' || text.startsWith('.ghost ')) {
         if (!isOwner) continue;
         const action = text.slice(6).trim();
-        if (action === 'on' || action === 'aktif') ghostMode = true;
-        else if (action === 'off' || action === 'mati') ghostMode = false;
-        else if (action && action !== 'status') {
-          await sock.sendMessage(jid, { text: 'Pakai .ghost on, .ghost off, atau .ghost status.' });
+        if (action === 'on' || action === 'aktif') ghostChats.add(jid);
+        else if (action === 'off' || action === 'mati') ghostChats.delete(jid);
+        else if (action === 'on all' || action === 'aktif semua') ghostMode = true;
+        else if (action === 'off all' || action === 'mati semua') {
+          ghostMode = false;
+          ghostChats.clear();
+        } else if (action && action !== 'status') {
+          await sock.sendMessage(jid, { text: 'Pakai .ghost on, .ghost off, .ghost on all, .ghost off all, atau .ghost status.' });
           continue;
         }
-        await sock.sendMessage(jid, { text: `Mode ghost ${ghostMode ? 'aktif. Bot diam untuk semua orang selain kamu.' : 'mati. Bot membalas seperti biasa.'}` });
+        const activeHere = ghostMode || ghostChats.has(jid);
+        await sock.sendMessage(jid, { text: `Mode ghost ${activeHere ? 'aktif di chat ini. Bot diam untuk semua orang selain kamu.' : 'mati di chat ini. Bot membalas seperti biasa.'}` });
         continue;
       }
-      if (ghostMode && !isOwner) continue;
+      if ((ghostMode || ghostChats.has(jid)) && !isOwner) continue;
       if (isGroup && !text.startsWith('.') && !(content?.audioMessage && hasPendingSound)) continue;
       cleanExpired(pendingSoundImages);
       cleanExpired(pendingPdfMerges);
