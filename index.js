@@ -28,6 +28,7 @@ const { Exif } = require('wa-sticker-formatter');
 const { PDFDocument } = require('pdf-lib');
 const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
+const { AlignmentType, Document, HeadingLevel, Packer, Paragraph, TextRun } = require('docx');
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +40,28 @@ const pendingSoundImages = new Map();
 const pendingPdfMerges = new Map();
 const lastGreetingMenus = new Map();
 const PENDING_TTL_MS = 10 * 60 * 1000;
+const MAX_HEAVY_TASKS = 2;
+let activeHeavyTasks = 0;
+const heavyTaskWaiters = [];
+
+async function acquireHeavyTask() {
+  if (activeHeavyTasks < MAX_HEAVY_TASKS) {
+    activeHeavyTasks += 1;
+    return 0;
+  }
+  const position = heavyTaskWaiters.length + 1;
+  await new Promise((resolve) => heavyTaskWaiters.push(resolve));
+  return position;
+}
+
+function releaseHeavyTask() {
+  const next = heavyTaskWaiters.shift();
+  if (next) {
+    next();
+  } else {
+    activeHeavyTasks = Math.max(0, activeHeavyTasks - 1);
+  }
+}
 
 const MENU = [
   'Halo, aku *Bot Bildan*. Ini fitur yang tersedia:',
@@ -427,6 +450,49 @@ async function splitPdf(buffer, spec) {
   return Buffer.from(await output.save());
 }
 
+async function makeMakalahDocx(topic, text) {
+  const cleanTopic = topic.replace(/^dengan judul\s+/i, '').trim();
+  const title = cleanTopic
+    .split(/\s+/)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+  const paragraphs = [
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { after: 360 },
+      children: [new TextRun({ text: title, bold: true, size: 32, font: 'Times New Roman' })],
+    }),
+  ];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim();
+    if (!line) continue;
+    const isHeading = /^(BAB\s+[IVX0-9]+|[A-Z][A-Z\s]{5,}|\d+(\.\d+)*\.?\s+[A-Z])/.test(line)
+      && line.length <= 100;
+    paragraphs.push(new Paragraph({
+      heading: isHeading ? HeadingLevel.HEADING_2 : undefined,
+      alignment: isHeading ? AlignmentType.LEFT : AlignmentType.JUSTIFY,
+      spacing: { line: 360, after: 160 },
+      children: [new TextRun({
+        text: line,
+        bold: isHeading,
+        size: 24,
+        font: 'Times New Roman',
+      })],
+    }));
+  }
+  const document = new Document({
+    sections: [{
+      properties: {
+        page: {
+          margin: { top: 1701, right: 1417, bottom: 1701, left: 1701 },
+        },
+      },
+      children: paragraphs,
+    }],
+  });
+  return Packer.toBuffer(document);
+}
+
 async function sendLongText(sock, jid, text, fileName) {
   if (text.length <= 3500) {
     await sock.sendMessage(jid, { text });
@@ -549,6 +615,21 @@ async function start() {
       if (isGroup && !text.startsWith('.') && !(content?.audioMessage && hasPendingSound)) continue;
       cleanExpired(pendingSoundImages);
       cleanExpired(pendingPdfMerges);
+      const isHeavyTask = Boolean(
+        content?.imageMessage
+        || content?.videoMessage
+        || content?.audioMessage
+        || content?.documentMessage
+        || /^\.(ai|bot|makalah|rapikan|selesai)\b/.test(text),
+      );
+      if (isHeavyTask) {
+        const queuePosition = await acquireHeavyTask();
+        if (queuePosition > 0) {
+          await sock.sendMessage(jid, {
+            text: 'Bot sedang memproses permintaan lain. Permintaanmu masuk antrean dan akan dikerjakan sesudah giliranmu.',
+          }).catch(() => {});
+        }
+      }
 
       try {
         const greetingTriggers = new Set([
@@ -657,7 +738,13 @@ async function start() {
             'Jangan mengarang data, angka, nama peneliti, kutipan, atau daftar pustaka.',
             'Tandai bagian yang perlu diisi sumber asli dengan [isi sumber].',
           ].join('\n'));
-          await sendLongText(sock, jid, answer, 'draf-makalah.txt');
+          const docx = await makeMakalahDocx(topic, answer);
+          await sock.sendMessage(jid, {
+            document: docx,
+            mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            fileName: 'draf-makalah.docx',
+            caption: 'Draf makalahnya sudah kubuat sebagai dokumen Word.',
+          });
           continue;
         }
 
@@ -818,6 +905,8 @@ async function start() {
         await sock.sendMessage(jid, {
           text: `Maaf, gagal memproses. ${error.message || 'Coba lagi ya.'}`,
         }).catch(() => {});
+      } finally {
+        if (isHeavyTask) releaseHeavyTask();
       }
     }
   });
