@@ -576,6 +576,50 @@ async function makeMakalahDocx(topic, text, details = {}) {
   return Packer.toBuffer(document);
 }
 
+async function makeFormattedDocx(text) {
+  const headingPattern = /^(BAB\s+[IVX0-9]+|[A-Z][A-Z\s]{5,}|\d+(\.\d+)*\.?\s+[A-Z])/;
+  const paragraphs = text.split(/\r?\n/)
+    .map((line) => line.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').trim())
+    .filter((line) => line && !/^--\s*\d+ of \d+\s*--$/.test(line))
+    .map((line) => {
+      const isHeading = headingPattern.test(line) && line.length <= 100;
+      const isChapter = /^BAB\s+[IVX0-9]+/i.test(line) || /^DAFTAR PUSTAKA$/i.test(line);
+      return new Paragraph({
+        heading: isHeading ? HeadingLevel.HEADING_2 : undefined,
+        alignment: isChapter ? AlignmentType.CENTER : AlignmentType.JUSTIFY,
+        spacing: { line: 360, after: 160 },
+        indent: isHeading ? undefined : { firstLine: 720 },
+        children: [new TextRun({
+          text: line,
+          bold: isHeading,
+          color: '000000',
+          size: 24,
+          font: 'Times New Roman',
+        })],
+      });
+    });
+  const document = new Document({
+    sections: [{
+      footers: {
+        default: new Footer({
+          children: [new Paragraph({
+            alignment: AlignmentType.CENTER,
+            children: [new TextRun({ children: [PageNumber.CURRENT], font: 'Times New Roman', size: 20 })],
+          })],
+        }),
+      },
+      properties: {
+        page: {
+          size: { width: 11906, height: 16838 },
+          margin: { top: 1701, right: 1417, bottom: 1701, left: 1417 },
+        },
+      },
+      children: paragraphs,
+    }],
+  });
+  return Packer.toBuffer(document);
+}
+
 async function sendLongText(sock, jid, text, fileName) {
   if (text.length <= 3500) {
     await sock.sendMessage(jid, { text });
@@ -933,12 +977,17 @@ async function start() {
             const answers = [];
             for (const chunk of chunks) answers.push(await askGemini(makePrompt(chunk)));
             const answer = answers.join('\n\n');
-            await sendLongText(
-              sock,
-              jid,
-              answer,
-              isSummary ? 'ringkasan-dokumen.txt' : 'dokumen-rapi.txt',
-            );
+            if (isSummary) {
+              await sendLongText(sock, jid, answer, 'ringkasan-dokumen.txt');
+            } else {
+              const docx = await makeFormattedDocx(answer);
+              await sock.sendMessage(jid, {
+                document: docx,
+                mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                fileName: 'dokumen-rapi.docx',
+                caption: 'Dokumennya sudah dirapikan sebagai file Word.',
+              });
+            }
             continue;
           }
 
