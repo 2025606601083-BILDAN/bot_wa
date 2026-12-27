@@ -147,6 +147,10 @@ const MENU = [
   'Admin grup ketik .tagall atau .tagall pesan pengumuman.',
   'Admin grup ketik .hidetag pesan untuk menyebut semua anggota tanpa daftar nama terlihat.',
   '',
+  '*14. Teks menjadi voice note*',
+  'Ketik .tts lalu teksnya, atau .bacakan lalu teksnya.',
+  'Contoh: .tts Halo semuanya, besok kumpul jam delapan.',
+  '',
   'Di grup, bot hanya membalas perintah yang diawali titik.',
   '',
   'Ketik .menu untuk melihat daftar ini lagi.',
@@ -667,6 +671,40 @@ async function makeFormattedDocx(text) {
   return Packer.toBuffer(document);
 }
 
+async function textToVoiceNote(text) {
+  const clean = text.trim().slice(0, 1000);
+  if (!clean) throw new Error('Tulis teks yang mau dibacakan. Contoh: .tts Halo semuanya');
+  const chunks = [];
+  let rest = clean;
+  while (rest.length > 180) {
+    let cut = rest.lastIndexOf(' ', 180);
+    if (cut < 80) cut = 180;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  const mp3Parts = [];
+  for (const chunk of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=id&q=${encodeURIComponent(chunk)}`;
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) throw new Error('Layanan suara sedang tidak bisa dipakai. Coba lagi sebentar lagi.');
+    mp3Parts.push(Buffer.from(await response.arrayBuffer()));
+  }
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-tts-'));
+  try {
+    const input = path.join(dir, 'suara.mp3');
+    const output = path.join(dir, 'suara.ogg');
+    await fs.writeFile(input, Buffer.concat(mp3Parts));
+    await run('ffmpeg', ['-y', '-i', input, '-c:a', 'libopus', '-b:a', '32k', output]);
+    return fs.readFile(output);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function sendLongText(sock, jid, text, fileName) {
   if (text.length <= 3500) {
     await sock.sendMessage(jid, { text });
@@ -973,7 +1011,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -1036,6 +1074,18 @@ async function start() {
             mimetype: 'application/pdf',
             fileName: 'pdf-gabungan.pdf',
             caption: `${pending.buffers.length} PDF berhasil digabung.`,
+          });
+          continue;
+        }
+
+        if (!content?.documentMessage && (text.startsWith('.tts ') || text.startsWith('.bacakan '))) {
+          const spokenText = rawText.replace(/^\.(tts|bacakan)\s+/i, '').trim();
+          await sock.sendMessage(jid, { text: 'Sebentar, teksnya sedang kubuat jadi voice note...' });
+          const voice = await textToVoiceNote(spokenText);
+          await sock.sendMessage(jid, {
+            audio: voice,
+            mimetype: 'audio/ogg; codecs=opus',
+            ptt: true,
           });
           continue;
         }
