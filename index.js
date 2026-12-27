@@ -94,7 +94,7 @@ const MENU = [
   '',
   '*9. Bantu makalah*',
   'Ketik .makalah lalu topiknya.',
-  'Contoh: .makalah dampak media sosial bagi mahasiswa | nama | NPM | mata kuliah | dosen',
+  'Contoh: .makalah dampak media sosial bagi mahasiswa | nama | NPM | mata kuliah | dosen | universitas',
   '',
   '*10. Cari gambar*',
   'Ketik .bot carikan gambar tentang lalu topiknya.',
@@ -470,23 +470,13 @@ async function makeMakalahDocx(topic, text, details = {}) {
   const paragraphs = [
     centered('MAKALAH', { bold: true, size: 32, after: 720 }),
     centered(title, { bold: true, size: 28, after: 720 }),
-    new Paragraph({
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 720 },
-      children: fsSync.existsSync(path.join(__dirname, 'assets', 'logo-umpri.png'))
-        ? [new ImageRun({
-          data: fsSync.readFileSync(path.join(__dirname, 'assets', 'logo-umpri.png')),
-          transformation: { width: 150, height: 143 },
-          type: 'png',
-        })]
-        : [new TextRun({ text: '[LOGO UNIVERSITAS]', font: 'Times New Roman', size: 24 })],
-    }),
+    centered('[LOGO UNIVERSITAS]', { after: 720 }),
     centered('Disusun oleh:', { after: 240 }),
     centered(`Nama: ${details.name || '[isi nama]'}`),
     centered(`NPM: ${details.npm || '[isi NPM]'}`),
     centered(`Mata Kuliah: ${details.course || '[isi mata kuliah]'}`),
     centered(`Dosen Pengampu: ${details.lecturer || '[isi nama dosen]'}`, { after: 720 }),
-    centered('UNIVERSITAS MUHAMMADIYAH PRINGSEWU', { bold: true }),
+    centered(details.university || '[NAMA UNIVERSITAS]', { bold: true }),
     centered(String(new Date().getFullYear()), { after: 0 }),
     new Paragraph({ children: [new PageBreak()] }),
   ];
@@ -771,6 +761,7 @@ async function start() {
             npm: parts[2],
             course: parts[3],
             lecturer: parts[4],
+            university: parts[5],
           };
           await sock.sendMessage(jid, { text: 'Sebentar, kerangka makalahnya sedang kususun...' });
           const answer = await askGemini([
