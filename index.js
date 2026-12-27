@@ -713,6 +713,24 @@ async function start() {
 
   sock.ev.on('creds.update', saveCreds);
 
+  const birthdayTimer = setInterval(async () => {
+    const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
+    if (now.getHours() !== 7 || now.getMinutes() !== 0) return;
+    const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
+    if (botData.lastBirthdayGreeting === dateKey) return;
+    botData.lastBirthdayGreeting = dateKey;
+    await saveBotData().catch(() => {});
+    for (const [chatId, list] of Object.entries(botData.birthdays)) {
+      const today = list.filter((item) => item.day === now.getDate() && item.month === now.getMonth() + 1);
+      for (const item of today) {
+        await sock.sendMessage(chatId, {
+          text: `Selamat ulang tahun, ${item.name}! Semoga sehat, lancar rezekinya, dan semua rencananya dimudahkan.`,
+        }).catch(() => {});
+      }
+    }
+  }, 60000);
+  birthdayTimer.unref?.();
+
   let pairingRequested = false;
   let reconnectScheduled = false;
   sock.ev.on('connection.update', async (update) => {
