@@ -9,6 +9,8 @@ Bot WhatsApp pribadi untuk membuat stiker:
 
 Video yang dipakai maksimal 10 detik pertama. Suara stiker diputar dengan mengetuk ikon suara pada stiker. Fitur stiker bersuara masih digulirkan bertahap oleh WhatsApp, jadi penerima yang belum mendapat fitur itu mungkin hanya melihat stiker bergerak tanpa suara.
 
+Semua stiker diberi nama paket **bot nya bildan**, yang tampil saat stiker diketuk di WhatsApp.
+
 ## Syarat
 
 - Node.js 20 atau lebih baru

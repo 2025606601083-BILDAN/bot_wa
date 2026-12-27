@@ -21,6 +21,7 @@ const {
 const sharp = require('sharp');
 const qrcode = require('qrcode-terminal');
 const pino = require('pino');
+const { Exif } = require('wa-sticker-formatter');
 
 const execFileAsync = promisify(execFile);
 
@@ -61,9 +62,17 @@ async function probeVideo(inputPath) {
   return { duration, hasAudio };
 }
 
+async function addStickerMetadata(sticker) {
+  return new Exif({
+    id: 'bot-nya-bildan',
+    pack: 'bot nya bildan',
+    author: '',
+  }).add(sticker);
+}
+
 async function imageToSticker(buffer) {
   for (const quality of [90, 75, 60, 45]) {
-    const sticker = await sharp(buffer, { animated: false })
+    const webp = await sharp(buffer, { animated: false })
       .rotate()
       .resize(512, 512, {
         fit: 'contain',
@@ -71,6 +80,7 @@ async function imageToSticker(buffer) {
       })
       .webp({ quality })
       .toBuffer();
+    const sticker = await addStickerMetadata(webp);
     if (sticker.length <= MAX_STICKER_BYTES) return sticker;
   }
   throw new Error('Gambar terlalu besar untuk dijadikan stiker.');
@@ -108,8 +118,9 @@ async function videoToAnimatedSticker(inputPath, outputPath, seconds) {
 
     const stat = await fs.stat(outputPath);
     lastSize = stat.size;
-    if (stat.size <= MAX_STICKER_BYTES) {
-      return fs.readFile(outputPath);
+    if (stat.size <= MAX_STICKER_BYTES - 1024) {
+      const webp = await fs.readFile(outputPath);
+      return addStickerMetadata(webp);
     }
   }
 
