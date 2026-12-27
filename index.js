@@ -36,30 +36,43 @@ const MAX_SOUND_BYTES = 950 * 1024;
 
 const pendingSoundImages = new Map();
 const pendingPdfMerges = new Map();
+const lastGreetingMenus = new Map();
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
 const MENU = [
-  '*Bot Bildan*',
+  'Halo, aku *Bot Bildan*. Ini fitur yang tersedia:',
   '',
-  '*Stiker*',
-  'Kirim gambar → stiker biasa.',
-  'Kirim video → stiker bergerak bersuara, maksimal 10 detik pertama.',
-  'Kirim gambar dengan caption .suara, lalu kirim voice note → stiker bersuara buatanmu.',
+  '*1. Buat stiker biasa*',
+  'Kirim gambar dengan caption .stiker.',
   '',
-  '*Dokumen*',
-  'Kirim PDF dengan caption .gabung satu per satu, lalu ketik .selesai → PDF gabungan.',
-  'Kirim PDF dengan caption .pecah 1-3 → ambil halaman 1 sampai 3.',
-  'Kirim dokumen PDF/DOCX/TXT dengan caption .ringkas → ringkasan Gemini.',
-  'Kirim dokumen dengan caption .rapikan → teks dirapikan Gemini.',
+  '*2. Buat stiker video bersuara*',
+  'Kirim video dengan caption .stiker. Video maksimal 10 detik pertama.',
   '',
-  '*AI*',
-  '.ai pertanyaanmu',
-  '.rapikan teks yang mau dirapikan',
-  '.makalah topik makalahmu → kerangka dan draf awal',
+  '*3. Gabung gambar dan suara jadi stiker*',
+  'Kirim gambar dengan caption .suara, lalu kirim voice note.',
   '',
-  '.menu — tampilkan menu ini',
-  '.ping — cek bot hidup',
-  '.batal — batalkan proses gabung PDF atau stiker suara yang menunggu',
+  '*4. Gabung PDF*',
+  'Kirim PDF dengan caption .gabung satu per satu, lalu ketik .selesai.',
+  '',
+  '*5. Ambil halaman PDF*',
+  'Kirim PDF dengan caption .pecah 1-3 untuk mengambil halaman 1 sampai 3.',
+  '',
+  '*6. Ringkas dokumen*',
+  'Kirim PDF, DOCX, TXT, atau MD dengan caption .ringkas.',
+  '',
+  '*7. Rapikan dokumen atau teks*',
+  'Kirim dokumen dengan caption .rapikan, atau ketik .rapikan lalu teksnya.',
+  '',
+  '*8. Tanya AI*',
+  'Ketik .ai lalu pertanyaanmu.',
+  'Contoh: .ai jelaskan pengertian jaringan komputer',
+  '',
+  '*9. Bantu makalah*',
+  'Ketik .makalah lalu topiknya.',
+  'Contoh: .makalah dampak media sosial bagi mahasiswa',
+  '',
+  'Ketik .menu untuk melihat daftar ini lagi.',
+  'Ketik .batal untuk membatalkan proses yang menunggu.',
 ].join('\n');
 
 async function run(command, args) {
@@ -425,8 +438,26 @@ async function start() {
       cleanExpired(pendingPdfMerges);
 
       try {
-        if (text === '.menu' || text === 'menu') {
-          await sock.sendMessage(jid, { text: MENU });
+        const greetingTriggers = new Set([
+          'p',
+          'pp',
+          'halo',
+          'hai',
+          'hello',
+          'assalamualaikum',
+          "assalamu'alaikum",
+          'menu',
+          '.menu',
+          'fitur',
+          '.fitur',
+        ]);
+        if (greetingTriggers.has(text)) {
+          const now = Date.now();
+          const lastMenu = lastGreetingMenus.get(jid) || 0;
+          if (text === '.menu' || text === 'menu' || now - lastMenu > 30000) {
+            lastGreetingMenus.set(jid, now);
+            await sock.sendMessage(jid, { text: MENU });
+          }
           continue;
         }
 
@@ -645,6 +676,13 @@ async function start() {
               text: 'Video dipotong menjadi 10 detik pertama supaya muat sebagai stiker.',
             });
           }
+          continue;
+        }
+
+        if (content?.conversation || content?.extendedTextMessage) {
+          await sock.sendMessage(jid, {
+            text: 'Ketik p atau .menu untuk melihat daftar fitur Bot Bildan.',
+          });
         }
       } catch (error) {
         console.error('Gagal memproses pesan:', error);

@@ -2,8 +2,9 @@
 
 Bot WhatsApp pribadi Bildan:
 
-- Kirim gambar, bot membalas stiker biasa.
-- Kirim video, bot membalas stiker bergerak dengan suara asli video.
+- Ketik `p`, `halo`, atau `.menu`, bot membalas daftar fitur.
+- Kirim gambar dengan caption `.stiker`, bot membalas stiker biasa.
+- Kirim video dengan caption `.stiker`, bot membalas stiker bergerak dengan suara asli video.
 - Kirim gambar dengan caption `.suara`, lalu voice note, bot membalas stiker bersuara.
 - Kirim PDF dengan caption `.gabung` satu per satu, lalu `.selesai`, bot membalas PDF gabungan.
 - Kirim PDF dengan caption `.pecah 1-3`, bot mengambil halaman tersebut.
