@@ -269,6 +269,41 @@ async function searchImage(query) {
     .replace(/^(carikan|cari|tampilkan|kirimkan|kirim)\s+(saya\s+)?(gambar|foto)\s+(tentang\s+)?/i, '')
     .trim();
   if (!cleanQuery) throw new Error('Tulis gambar apa yang mau dicari. Contoh: .bot carikan gambar tentang bumi');
+
+  const pexelsKey = process.env.PEXELS_API_KEY;
+  if (pexelsKey) {
+    const params = new URLSearchParams({
+      query: cleanQuery,
+      per_page: '10',
+      locale: 'id-ID',
+    });
+    const response = await fetch(`https://api.pexels.com/v1/search?${params}`, {
+      headers: { Authorization: pexelsKey },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.ok) {
+      const data = await response.json().catch(() => ({}));
+      for (const photo of data.photos || []) {
+        const url = photo.src?.large || photo.src?.medium || photo.src?.original;
+        if (!url) continue;
+        const imageResponse = await fetch(url, { signal: AbortSignal.timeout(30000) });
+        if (!imageResponse.ok) continue;
+        const buffer = Buffer.from(await imageResponse.arrayBuffer());
+        if (!buffer.length || buffer.length > 8 * 1024 * 1024) continue;
+        return {
+          buffer,
+          caption: [
+            `Gambar tentang ${cleanQuery}`,
+            photo.alt || '',
+            photo.photographer ? `Foto: ${photo.photographer}` : '',
+            'Sumber: Pexels',
+            photo.url || '',
+          ].filter(Boolean).join('\n'),
+        };
+      }
+    }
+  }
+
   for (const lang of ['id', 'en']) {
     const params = new URLSearchParams({
       action: 'query',
