@@ -12,6 +12,8 @@ Bot WhatsApp pribadi Bildan:
 - `.ai pertanyaan`, `.rapikan teks`, dan `.makalah topik` memakai Gemini.
 - `.menu` menampilkan menu.
 - `.ping` memeriksa bot hidup.
+- `.bot carikan gambar tentang bumi` mencari dan mengirim satu gambar dari Wikipedia.
+- Di grup, bot hanya membalas perintah yang diawali titik dan mengabaikan chat biasa.
 
 Video yang dipakai maksimal 10 detik pertama. Suara stiker diputar dengan mengetuk ikon suara pada stiker. Fitur stiker bersuara masih digulirkan bertahap oleh WhatsApp, jadi penerima yang belum mendapat fitur itu mungkin hanya melihat stiker bergerak tanpa suara.
 

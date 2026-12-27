@@ -72,6 +72,12 @@ const MENU = [
   'Ketik .makalah lalu topiknya.',
   'Contoh: .makalah dampak media sosial bagi mahasiswa',
   '',
+  '*10. Cari gambar*',
+  'Ketik .bot carikan gambar tentang lalu topiknya.',
+  'Contoh: .bot carikan saya gambar tentang bumi',
+  '',
+  'Di grup, bot hanya membalas perintah yang diawali titik.',
+  '',
   'Ketik .menu untuk melihat daftar ini lagi.',
   'Ketik .batal untuk membatalkan proses yang menunggu.',
 ].join('\n');
@@ -256,6 +262,49 @@ function cleanExpired(map) {
   for (const [key, value] of map) {
     if (value.expiresAt <= now) map.delete(key);
   }
+}
+
+async function searchImage(query) {
+  const cleanQuery = query
+    .replace(/^(carikan|cari|tampilkan|kirimkan|kirim)\s+(saya\s+)?(gambar|foto)\s+(tentang\s+)?/i, '')
+    .trim();
+  if (!cleanQuery) throw new Error('Tulis gambar apa yang mau dicari. Contoh: .bot carikan gambar tentang bumi');
+  for (const lang of ['id', 'en']) {
+    const params = new URLSearchParams({
+      action: 'query',
+      format: 'json',
+      generator: 'search',
+      gsrsearch: cleanQuery,
+      gsrlimit: '10',
+      prop: 'pageimages',
+      piprop: 'thumbnail',
+      pithumbsize: '1200',
+    });
+    const response = await fetch(`https://${lang}.wikipedia.org/w/api.php?${params}`, {
+      headers: { 'User-Agent': 'BotBildan/1.0 (WhatsApp bot)' },
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) continue;
+    const data = await response.json().catch(() => ({}));
+    const pages = Object.values(data.query?.pages || {})
+      .sort((a, b) => (a.index || 0) - (b.index || 0));
+    for (const page of pages) {
+      const url = page.thumbnail?.source;
+      if (!url || !/\.(jpe?g|png|webp)(\?|$)/i.test(url)) continue;
+      const imageResponse = await fetch(url, {
+        headers: { 'User-Agent': 'BotBildan/1.0 (WhatsApp bot)' },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!imageResponse.ok) continue;
+      const buffer = Buffer.from(await imageResponse.arrayBuffer());
+      if (!buffer.length || buffer.length > 8 * 1024 * 1024) continue;
+      return {
+        buffer,
+        caption: `Gambar tentang ${cleanQuery}\n${page.title || ''}\nSumber: Wikipedia`,
+      };
+    }
+  }
+  throw new Error(`Gambar tentang ${cleanQuery} tidak ditemukan. Coba kata kunci lain.`);
 }
 
 async function askOpenRouter(prompt) {
@@ -487,11 +536,16 @@ async function start() {
       if (!msg.message || msg.key.fromMe) continue;
 
       const jid = msg.key.remoteJid;
-      if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+      if (!jid || jid === 'status@broadcast') continue;
+      const isGroup = jid.endsWith('@g.us');
+      const sender = msg.key.participant || jid;
+      const stateKey = `${jid}:${sender}`;
 
       const content = normalizeMessageContent(msg.message);
       const rawText = getRawText(content);
       const text = getText(content);
+      const hasPendingSound = pendingSoundImages.has(stateKey);
+      if (isGroup && !text.startsWith('.') && !(content?.audioMessage && hasPendingSound)) continue;
       cleanExpired(pendingSoundImages);
       cleanExpired(pendingPdfMerges);
 
@@ -509,11 +563,11 @@ async function start() {
           'fitur',
           '.fitur',
         ]);
-        if (greetingTriggers.has(text)) {
+        if (greetingTriggers.has(text) && (!isGroup || text.startsWith('.'))) {
           const now = Date.now();
-          const lastMenu = lastGreetingMenus.get(jid) || 0;
+          const lastMenu = lastGreetingMenus.get(stateKey) || 0;
           if (text === '.menu' || text === 'menu' || now - lastMenu > 30000) {
-            lastGreetingMenus.set(jid, now);
+            lastGreetingMenus.set(stateKey, now);
             await sock.sendMessage(jid, { text: MENU });
           }
           continue;
@@ -525,21 +579,21 @@ async function start() {
         }
 
         if (text === '.batal') {
-          pendingSoundImages.delete(jid);
-          pendingPdfMerges.delete(jid);
+          pendingSoundImages.delete(stateKey);
+          pendingPdfMerges.delete(stateKey);
           await sock.sendMessage(jid, { text: 'Proses yang menunggu sudah dibatalkan.' });
           continue;
         }
 
         if (text === '.selesai') {
-          const pending = pendingPdfMerges.get(jid);
+          const pending = pendingPdfMerges.get(stateKey);
           if (!pending || pending.buffers.length < 2) {
             await sock.sendMessage(jid, {
               text: 'Kirim minimal dua PDF dengan caption .gabung, lalu ketik .selesai.',
             });
             continue;
           }
-          pendingPdfMerges.delete(jid);
+          pendingPdfMerges.delete(stateKey);
           await sock.sendMessage(jid, { text: 'Sebentar, PDF-nya sedang kugabung...' });
           const merged = await mergePdfs(pending.buffers);
           await sock.sendMessage(jid, {
@@ -548,6 +602,22 @@ async function start() {
             fileName: 'pdf-gabungan.pdf',
             caption: `${pending.buffers.length} PDF berhasil digabung.`,
           });
+          continue;
+        }
+
+        if (!content?.documentMessage && text.startsWith('.bot ')) {
+          const request = rawText.slice(5).trim();
+          if (/^(carikan|cari|tampilkan|kirimkan|kirim)\b.*\b(gambar|foto)\b/i.test(request)) {
+            await sock.sendMessage(jid, { text: 'Sebentar, gambarnya sedang kucari...' });
+            const result = await searchImage(request);
+            await sock.sendMessage(jid, { image: result.buffer, caption: result.caption });
+          } else {
+            await sock.sendMessage(jid, { text: 'Sebentar, AI sedang berpikir...' });
+            const answer = await askGemini(
+              `Jawab dalam Bahasa Indonesia yang jelas dan ringkas. Permintaan: ${request}`,
+            );
+            await sendLongText(sock, jid, answer, 'jawaban-bot.txt');
+          }
           continue;
         }
 
@@ -591,14 +661,14 @@ async function start() {
         }
 
         if (content?.audioMessage) {
-          const pending = pendingSoundImages.get(jid);
+          const pending = pendingSoundImages.get(stateKey);
           if (!pending) {
             await sock.sendMessage(jid, {
               text: 'Kirim gambar dulu dengan caption .suara, sesudah itu kirim voice note-nya.',
             });
             continue;
           }
-          pendingSoundImages.delete(jid);
+          pendingSoundImages.delete(stateKey);
           await sock.sendMessage(jid, { text: 'Sebentar, gambar dan suaramu sedang kugabung jadi stiker...' });
           const audioBuffer = await downloadBuffer(sock, msg);
           const result = await makeImageVoiceSticker(pending.buffer, audioBuffer);
@@ -617,7 +687,7 @@ async function start() {
           continue;
         }
 
-        if (content?.documentMessage) {
+        if (content?.documentMessage && (!isGroup || text.startsWith('.'))) {
           const doc = content.documentMessage;
           const fileName = doc.fileName || 'dokumen';
           const mimetype = doc.mimetype || '';
@@ -627,10 +697,10 @@ async function start() {
               throw new Error('Yang bisa digabung hanya file PDF.');
             }
             const buffer = await downloadBuffer(sock, msg);
-            const pending = pendingPdfMerges.get(jid) || { buffers: [], expiresAt: 0 };
+            const pending = pendingPdfMerges.get(stateKey) || { buffers: [], expiresAt: 0 };
             pending.buffers.push(buffer);
             pending.expiresAt = Date.now() + PENDING_TTL_MS;
-            pendingPdfMerges.set(jid, pending);
+            pendingPdfMerges.set(stateKey, pending);
             await sock.sendMessage(jid, {
               text: `PDF ke-${pending.buffers.length} diterima. Kirim PDF berikutnya dengan caption .gabung, atau ketik .selesai.`,
             });
@@ -687,10 +757,10 @@ async function start() {
           continue;
         }
 
-        if (content?.imageMessage) {
+        if (content?.imageMessage && (!isGroup || text.startsWith('.'))) {
           const buffer = await downloadBuffer(sock, msg);
           if (text === '.suara') {
-            pendingSoundImages.set(jid, {
+            pendingSoundImages.set(stateKey, {
               buffer,
               expiresAt: Date.now() + PENDING_TTL_MS,
             });
@@ -704,7 +774,7 @@ async function start() {
           continue;
         }
 
-        if (content?.videoMessage) {
+        if (content?.videoMessage && (!isGroup || text.startsWith('.'))) {
           await sock.sendMessage(jid, { text: 'Sebentar, videonya sedang kubuat jadi stiker bersuara...' });
           const buffer = await downloadBuffer(sock, msg);
           const result = await makeSoundSticker(buffer);
@@ -737,7 +807,7 @@ async function start() {
           continue;
         }
 
-        if (content?.conversation || content?.extendedTextMessage) {
+        if (!isGroup && (content?.conversation || content?.extendedTextMessage)) {
           await sock.sendMessage(jid, {
             text: 'Ketik p atau .menu untuk melihat daftar fitur Bot Bildan.',
           });
