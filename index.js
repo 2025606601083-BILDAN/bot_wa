@@ -853,7 +853,8 @@ async function start() {
       const hasPendingSound = pendingSoundImages.has(stateKey);
       const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
       const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
-      const isOwner = Boolean(ownerNumber && senderNumber === ownerNumber);
+      const senderAltNumber = String(msg.key.participantAlt || msg.key.remoteJidAlt || '').split('@')[0].replace(/\D/g, '');
+      const isOwner = Boolean(ownerNumber && (senderNumber === ownerNumber || senderAltNumber === ownerNumber));
       const protocol = content?.protocolMessage;
       if (protocol?.type === 0 && protocol.key?.id) {
         const cached = messageCache.get(`${jid}:${protocol.key.id}`);
@@ -1203,7 +1204,7 @@ async function start() {
           continue;
         }
 
-        if (!content?.documentMessage && (command === '.bot' || command === '.ai' || command === '.makalah')) {
+        if (!content?.documentMessage && (command === '.bot' || command === '.ai' || command === '.makalah' || command === '.tts' || command === '.bacakan')) {
           await sock.sendMessage(jid, {
             text: 'Tulis permintaannya sesudah perintah. Contoh: .bot carikan gambar tentang bumi, .ai jelaskan jaringan komputer, atau .makalah dampak AI terhadap pekerjaan.',
           });
