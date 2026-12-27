@@ -99,7 +99,7 @@ async function probeVideo(inputPath) {
 async function addStickerMetadata(sticker) {
   return new Exif({
     id: 'bot-nya-bildan',
-    pack: 'bot nya bildan',
+    pack: 'bot nya bildan (follow @bifel_n)',
     author: '',
   }).add(sticker);
 }
