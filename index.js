@@ -19,6 +19,7 @@ const {
   DisconnectReason,
   downloadMediaMessage,
   normalizeMessageContent,
+  fetchLatestWaWebVersion,
 } = require('@whiskeysockets/baileys');
 const sharp = require('sharp');
 const qrcode = require('qrcode-terminal');
@@ -382,7 +383,14 @@ async function downloadBuffer(sock, msg) {
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState('auth_info');
+  let version;
+  try {
+    ({ version } = await fetchLatestWaWebVersion());
+  } catch (error) {
+    console.log('Gagal mengambil versi WhatsApp Web terbaru, memakai versi bawaan Baileys.');
+  }
   const sock = makeWASocket({
+    version,
     auth: state,
     logger: pino({ level: 'silent' }),
     browser: ['BotBildan', 'Chrome', '1.0'],
