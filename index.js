@@ -360,10 +360,23 @@ async function askOpenRouter(prompt) {
   return text;
 }
 
+async function askOpenRouterWithRetry(prompt) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await askOpenRouter(prompt);
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+    }
+  }
+  throw lastError;
+}
+
 async function askGemini(prompt) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    const fallback = await askOpenRouter(prompt);
+    const fallback = await askOpenRouterWithRetry(prompt);
     if (fallback) return fallback;
     throw new Error('Fitur AI belum aktif. API key AI belum dipasang di server.');
   }
@@ -387,7 +400,7 @@ async function askGemini(prompt) {
   if (!response.ok) {
     const message = data.error?.message || `Gemini menolak permintaan (${response.status}).`;
     if (/location is not supported/i.test(message)) {
-      const fallback = await askOpenRouter(prompt);
+      const fallback = await askOpenRouterWithRetry(prompt);
       if (fallback) return fallback;
       throw new Error('Gemini menolak lokasi IP server ini. Pasang OPENROUTER_API_KEY gratis di .env untuk memakai AI cadangan.');
     }
@@ -892,19 +905,20 @@ async function start() {
             continue;
           }
 
-          if (text === '.ringkas' || text === '.rapikan') {
+          if (text.startsWith('.ringkas') || text.startsWith('.rapikan')) {
             await sock.sendMessage(jid, { text: 'Sebentar, dokumennya sedang kubaca...' });
             const buffer = await downloadBuffer(sock, msg);
             const source = (await extractDocumentText(buffer, fileName, mimetype)).trim();
             if (!source) throw new Error('Teks dokumen tidak terbaca. Mungkin dokumennya hasil scan gambar.');
             const limited = source.slice(0, 60000);
-            const prompt = text === '.ringkas'
+            const isSummary = text.startsWith('.ringkas');
+            const makePrompt = (chunk) => isSummary
               ? [
                   'Ringkas dokumen berikut dalam Bahasa Indonesia.',
                   'Tulis poin utama, kesimpulan, dan hal penting yang perlu diingat.',
                   'Jangan menambah fakta di luar dokumen.',
                   '',
-                  limited,
+                  chunk,
                 ].join('\n')
               : [
                   'Rapikan dokumen berikut dalam Bahasa Indonesia baku dan ilmiah.',
@@ -912,14 +926,18 @@ async function start() {
                   'Jangan menambah data, angka, kutipan, atau daftar pustaka karangan.',
                   'Kembalikan hanya teks hasil rapian.',
                   '',
-                  limited,
+                  chunk,
                 ].join('\n');
-            const answer = await askGemini(prompt);
+            const chunks = [];
+            for (let i = 0; i < limited.length; i += 12000) chunks.push(limited.slice(i, i + 12000));
+            const answers = [];
+            for (const chunk of chunks) answers.push(await askGemini(makePrompt(chunk)));
+            const answer = answers.join('\n\n');
             await sendLongText(
               sock,
               jid,
               answer,
-              text === '.ringkas' ? 'ringkasan-dokumen.txt' : 'dokumen-rapi.txt',
+              isSummary ? 'ringkasan-dokumen.txt' : 'dokumen-rapi.txt',
             );
             continue;
           }
