@@ -44,14 +44,26 @@ Terminal akan menampilkan kode pairing. Masukkan kode itu dari WhatsApp nomor ca
 
 Sesudah tersambung, tes bot dari nomor utama dengan mengirim `.menu`, gambar, atau video pendek ke nomor cadangan.
 
-## Mengaktifkan AI Gemini
+## Mengaktifkan AI
 
-Buat file `.env` di server, jangan unggah ke GitHub:
+Buat file `.env` di server, jangan unggah ke GitHub. Isi hanya API key yang kamu punya:
 
 ```bash
 GEMINI_API_KEY=isi_api_key_gemini
 GEMINI_MODEL=gemini-3.8-flash
+ZAI_API_KEY=isi_api_key_zai
+ZAI_MODEL=glm-4.7-flash
+GROQ_API_KEY=isi_api_key_groq
+GROQ_MODEL=openai/gpt-oss-120b
+OPENROUTER_API_KEY=isi_api_key_openrouter
+OPENROUTER_MODEL=openrouter/free
+CLOUDFLARE_ACCOUNT_ID=isi_account_id_cloudflare
+CLOUDFLARE_API_TOKEN=isi_api_token_cloudflare
+CLOUDFLARE_AI_MODEL=@cf/google/gemma-4-26b-a4b-it
+OWNER_NUMBER=62xxxxxxxxxxx
 ```
+
+Urutan AI bot adalah Gemini, Z.ai, Groq, OpenRouter, lalu Cloudflare Workers AI. Kalau satu layanan gagal atau kuotanya habis, bot otomatis mencoba layanan berikutnya.
 
 Jangan mengirim API key lewat chat. File `.env` sudah masuk `.gitignore`.
 

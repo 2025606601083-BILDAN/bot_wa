@@ -56,6 +56,7 @@ const spamState = new Map();
 const antiDeleteChats = new Set();
 const messageCache = new Map();
 const startedAt = Date.now();
+let geminiBlockedUntil = 0;
 const DATA_FILE = path.join(__dirname, 'data.json');
 let botData = { birthdays: {} };
 try {
@@ -401,6 +402,100 @@ async function searchImage(query) {
   throw new Error(`Gambar tentang ${cleanQuery} tidak ditemukan. Coba kata kunci lain.`);
 }
 
+async function askOpenAiCompatible({ name, url, apiKey, models, prompt, maxTokens = 8000 }) {
+  if (!apiKey) return null;
+  let lastError;
+  for (const model of models) {
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: prompt }],
+          temperature: 0.4,
+          max_tokens: maxTokens,
+        }),
+        signal: AbortSignal.timeout(120000),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error?.message || data.message || `${name} menolak permintaan (${response.status}).`);
+      }
+      const text = String(data.choices?.[0]?.message?.content || '').trim();
+      if (!text) throw new Error(`${name} tidak memberi jawaban.`);
+      return text;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError || new Error(`${name} tidak memberi jawaban.`);
+}
+
+async function askZai(prompt) {
+  return askOpenAiCompatible({
+    name: 'Z.ai',
+    url: 'https://api.z.ai/api/paas/v4/chat/completions',
+    apiKey: process.env.ZAI_API_KEY,
+    models: [process.env.ZAI_MODEL || 'glm-4.7-flash', 'glm-4.5-flash']
+      .filter((model, index, list) => list.indexOf(model) === index),
+    prompt,
+  });
+}
+
+async function askGroq(prompt) {
+  return askOpenAiCompatible({
+    name: 'Groq',
+    url: 'https://api.groq.com/openai/v1/chat/completions',
+    apiKey: process.env.GROQ_API_KEY,
+    models: [
+      process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+      'qwen/qwen3.8-27b',
+    ].filter((model, index, list) => list.indexOf(model) === index),
+    prompt,
+    maxTokens: 4000,
+  });
+}
+
+async function askCloudflare(prompt) {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  if (!accountId || !apiToken) return null;
+  return askOpenAiCompatible({
+    name: 'Cloudflare Workers AI',
+    url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`,
+    apiKey: apiToken,
+    models: [process.env.CLOUDFLARE_AI_MODEL || '@cf/google/gemma-4-26b-a4b-it'],
+    prompt,
+    maxTokens: 4000,
+  });
+}
+
+async function askFallbackAi(prompt) {
+  const providers = [
+    ['Z.ai', askZai],
+    ['Groq', askGroq],
+    ['OpenRouter', askOpenRouterWithRetry],
+    ['Cloudflare Workers AI', askCloudflare],
+  ];
+  let lastError;
+  for (const [name, ask] of providers) {
+    try {
+      const answer = await ask(prompt);
+      if (answer) return answer;
+    } catch (error) {
+      lastError = error;
+      console.error(`AI ${name} gagal:`, error.message);
+    }
+  }
+  if (lastError) throw new Error('Semua AI cadangan sedang tidak bisa dipakai. Coba lagi sebentar lagi.');
+  return null;
+}
+
 async function askOpenRouter(prompt) {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) return null;
@@ -444,43 +539,48 @@ async function askOpenRouterWithRetry(prompt) {
 
 async function askGemini(prompt) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    const fallback = await askOpenRouterWithRetry(prompt);
+  if (!apiKey || Date.now() < geminiBlockedUntil) {
+    const fallback = await askFallbackAi(prompt);
     if (fallback) return fallback;
     throw new Error('Fitur AI belum aktif. API key AI belum dipasang di server.');
   }
-  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
+  try {
+    const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
+        }),
+        signal: AbortSignal.timeout(120000),
       },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, maxOutputTokens: 8192 },
-      }),
-      signal: AbortSignal.timeout(120000),
-    },
-  );
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = data.error?.message || `Gemini menolak permintaan (${response.status}).`;
-    if (/location is not supported/i.test(message)) {
-      const fallback = await askOpenRouterWithRetry(prompt);
-      if (fallback) return fallback;
-      throw new Error('Gemini menolak lokasi IP server ini. Pasang OPENROUTER_API_KEY gratis di .env untuk memakai AI cadangan.');
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message = data.error?.message || `Gemini menolak permintaan (${response.status}).`;
+      if (/location is not supported/i.test(message)) {
+        geminiBlockedUntil = Date.now() + 60 * 60 * 1000;
+      }
+      throw new Error(message);
     }
-    throw new Error(message);
+    const text = (data.candidates?.[0]?.content?.parts || [])
+      .map((part) => part.text || '')
+      .join('')
+      .trim();
+    if (!text) throw new Error('Gemini tidak memberi jawaban.');
+    return text;
+  } catch (error) {
+    console.error('AI Gemini gagal:', error.message);
+    const fallback = await askFallbackAi(prompt);
+    if (fallback) return fallback;
+    throw error;
   }
-  const text = (data.candidates?.[0]?.content?.parts || [])
-    .map((part) => part.text || '')
-    .join('')
-    .trim();
-  if (!text) throw new Error('Gemini tidak memberi jawaban. Coba lagi sebentar lagi.');
-  return text;
 }
 
 async function extractDocumentText(buffer, fileName = '', mimetype = '') {
@@ -1118,7 +1218,10 @@ async function start() {
               `Group only: ${groupOnlyMode ? 'aktif' : 'mati'}`,
               `Anti-call: ${antiCallMode ? 'aktif' : 'mati'}`,
               `AI Gemini: ${process.env.GEMINI_API_KEY ? 'terpasang' : 'belum'}`,
+              `AI Z.ai: ${process.env.ZAI_API_KEY ? 'terpasang' : 'belum'}`,
+              `AI Groq: ${process.env.GROQ_API_KEY ? 'terpasang' : 'belum'}`,
               `AI OpenRouter: ${process.env.OPENROUTER_API_KEY ? 'terpasang' : 'belum'}`,
+              `AI Cloudflare: ${process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN ? 'terpasang' : 'belum'}`,
             ].join('\n'),
           });
           continue;
