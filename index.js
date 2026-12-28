@@ -144,8 +144,8 @@ const MENU = [
   'Cek hari ini: .ultahhariini',
   '',
   '*13. Tag semua anggota*',
-  'Pemilik bot atau admin grup ketik .tagall atau .tagall pesan pengumuman.',
-  'Pemilik bot atau admin grup ketik .hidetag pesan untuk menyebut semua anggota tanpa daftar nama terlihat.',
+  'Khusus pemilik bot: ketik .tagall atau .tagall pesan pengumuman.',
+  'Khusus pemilik bot: ketik .hidetag pesan untuk menyebut semua anggota tanpa daftar nama terlihat.',
   '',
   '*14. Teks menjadi voice note*',
   'Ketik .tts lalu teksnya, atau .bacakan lalu teksnya.',
@@ -1096,17 +1096,8 @@ async function start() {
             await sock.sendMessage(jid, { text: 'Perintah tagall hanya bisa dipakai di grup.' });
             continue;
           }
+          if (!isOwner) continue;
           const metadata = await sock.groupMetadata(jid);
-          const senderParticipant = metadata.participants.find((participant) => (
-            participant.id === sender
-            || participant.id === msg.key.participantAlt
-            || participant.lid === sender
-            || participant.phoneNumber === msg.key.participantAlt
-          ));
-          if (!isOwner && !senderParticipant?.admin) {
-            await sock.sendMessage(jid, { text: 'Hanya pemilik bot atau admin grup yang bisa memakai tagall.' });
-            continue;
-          }
           const mentions = metadata.participants.map((participant) => participant.id);
           const isHideTag = command === '.hidetag' || text.startsWith('.hidetag ');
           const announcement = rawText.replace(/^\.(tagall|hidetag)\s*/i, '').trim();
