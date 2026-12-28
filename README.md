@@ -60,6 +60,7 @@ OPENROUTER_MODEL=openrouter/free
 CLOUDFLARE_ACCOUNT_ID=isi_account_id_cloudflare
 CLOUDFLARE_API_TOKEN=isi_api_token_cloudflare
 CLOUDFLARE_AI_MODEL=@cf/google/gemma-4-26b-a4b-it
+CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell
 OWNER_NUMBER=62xxxxxxxxxxx
 ```
 

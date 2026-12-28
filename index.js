@@ -176,7 +176,10 @@ const MENU = [
   '*19. Kunci grup*',
   'Khusus pemilik bot: .muteall on untuk hanya admin yang bisa mengirim pesan, .muteall off untuk membuka lagi. Bot harus admin grup.',
   '',
-  '*20. Perlindungan bot*',
+  '*20. Generate gambar AI*',
+  'Ketik .gambar lalu deskripsi gambar. Contoh: .gambar kucing oranye memakai kacamata di sawah saat matahari terbenam, gaya anime.',
+  '',
+  '*21. Perlindungan bot*',
   'Bot menolak virtex, file di atas 20 MB, spam stiker/media, dan kata kasar dari orang lain.',
   'Khusus pemilik: .blokir @orang, .bukablokir @orang, .daftarblokir, dan .pemakaian.',
   '',
@@ -483,6 +486,46 @@ async function askCloudflare(prompt) {
     prompt,
     maxTokens: 4000,
   });
+}
+
+async function generateImage(prompt) {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+  if (!accountId || !apiToken) {
+    throw new Error('Generate gambar belum aktif. Pasang CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_API_TOKEN di .env server.');
+  }
+  let englishPrompt = prompt;
+  try {
+    englishPrompt = await askGemini([
+      'Translate and improve this image request into one detailed English image-generation prompt.',
+      'Keep the original subject, style, mood, and details. Do not add text, logos, or watermarks unless requested.',
+      'Return only the English prompt, maximum 120 words.',
+      '',
+      prompt,
+    ].join('\n'));
+  } catch {
+    englishPrompt = prompt;
+  }
+  const model = process.env.CLOUDFLARE_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell';
+  const response = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prompt: englishPrompt.slice(0, 2048), steps: 4 }),
+      signal: AbortSignal.timeout(120000),
+    },
+  );
+  const data = await response.json().catch(() => null);
+  const image = data?.result?.image;
+  if (!response.ok || !image) {
+    const detail = data?.errors?.[0]?.message || data?.messages?.[0]?.message || `HTTP ${response.status}`;
+    throw new Error(`Cloudflare gagal membuat gambar: ${detail}`);
+  }
+  return Buffer.from(image, 'base64');
 }
 
 async function askFallbackAi(prompt) {
@@ -1466,7 +1509,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -1827,6 +1870,29 @@ async function start() {
             );
             await sendLongText(sock, jid, answer, 'jawaban-bot.txt', isOwner);
           }
+          continue;
+        }
+
+        if (!content?.documentMessage && /^\.(gambar|generate|img)(\s|$)/.test(text)) {
+          const prompt = rawText.replace(/^\.(gambar|generate|img)\s*/i, '').trim();
+          if (!prompt) {
+            await sock.sendMessage(jid, {
+              text: 'Tulis deskripsi gambarnya. Contoh: .gambar kucing oranye memakai kacamata di sawah saat matahari terbenam, gaya anime.',
+            });
+            continue;
+          }
+          if (!isOwner && containsAdultImageRequest(prompt)) {
+            await sock.sendMessage(jid, {
+              text: 'Maaf, generate gambar 18+ hanya bisa diminta oleh pemilik bot.',
+            }, { quoted: msg });
+            continue;
+          }
+          await sock.sendMessage(jid, { text: 'Sebentar, gambarnya sedang dibuat...' });
+          const image = await generateImage(prompt);
+          await sock.sendMessage(jid, {
+            image,
+            caption: `Gambar AI: ${prompt.slice(0, 900)}`,
+          }, { quoted: msg });
           continue;
         }
 
