@@ -879,6 +879,12 @@ async function start() {
       const mentionedJids = getMentionedJids(content);
       const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
       const isBotMentioned = isGroup && mentionedJids.some((mentionedJid) => botJids.has(mentionedJid));
+      const isBotTrigger = Boolean(
+        isBotMentioned
+        || text.startsWith('.')
+        || (content?.audioMessage && hasPendingSound)
+        || (!isGroup && (content?.imageMessage || content?.videoMessage || content?.documentMessage)),
+      );
       const protocol = content?.protocolMessage;
       if (protocol?.type === 0 && protocol.key?.id) {
         const cached = messageCache.get(`${jid}:${protocol.key.id}`);
@@ -1005,7 +1011,7 @@ async function start() {
       if ((ghostMode || ghostChats.has(jid)) && !isOwner) continue;
       if (!isOwner && privateOnlyMode && isGroup) continue;
       if (!isOwner && groupOnlyMode && !isGroup) continue;
-      if (!isOwner && maintenanceMode && (isBotMentioned || text.startsWith('.') || content?.imageMessage || content?.videoMessage || content?.documentMessage)) {
+      if (!isOwner && maintenanceMode && isBotTrigger) {
         const lastNotice = spamState.get(`maintenance:${stateKey}`)?.noticeAt || 0;
         if (Date.now() - lastNotice > 60000) {
           spamState.set(`maintenance:${stateKey}`, { noticeAt: Date.now() });
@@ -1013,7 +1019,7 @@ async function start() {
         }
         continue;
       }
-      if (!isOwner && (isBotMentioned || text.startsWith('.') || content?.imageMessage || content?.videoMessage || content?.documentMessage)) {
+      if (!isOwner && isBotTrigger) {
         const now = Date.now();
         const spam = spamState.get(sender) || { times: [], mutedUntil: 0, noticeAt: 0 };
         if (spam.mutedUntil > now) continue;
