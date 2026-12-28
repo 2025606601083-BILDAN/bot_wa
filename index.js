@@ -53,15 +53,21 @@ let privateOnlyMode = false;
 let groupOnlyMode = false;
 let antiCallMode = false;
 const spamState = new Map();
+const mediaSpamState = new Map();
+let activeSock = null;
+let aiFailureCount = 0;
+let lastOwnerAlertAt = 0;
 const antiDeleteChats = new Set();
 const messageCache = new Map();
 const startedAt = Date.now();
 let geminiBlockedUntil = 0;
 const DATA_FILE = path.join(__dirname, 'data.json');
-let botData = { birthdays: {} };
+let botData = { birthdays: {}, blockedUsers: [], usage: {} };
 try {
   botData = JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8'));
   botData.birthdays ||= {};
+  botData.blockedUsers ||= [];
+  botData.usage ||= {};
 } catch {}
 async function saveBotData() {
   await fs.writeFile(DATA_FILE, JSON.stringify(botData, null, 2));
@@ -169,6 +175,10 @@ const MENU = [
   '',
   '*19. Kunci grup*',
   'Khusus pemilik bot: .muteall on untuk hanya admin yang bisa mengirim pesan, .muteall off untuk membuka lagi. Bot harus admin grup.',
+  '',
+  '*20. Perlindungan bot*',
+  'Bot menolak virtex, file di atas 20 MB, spam stiker/media, dan kata kasar dari orang lain.',
+  'Khusus pemilik: .blokir @orang, .bukablokir @orang, .daftarblokir, dan .pemakaian.',
   '',
   'Di grup, bot membalas perintah yang diawali titik atau pesan yang men-tag bot.',
   '',
@@ -492,7 +502,14 @@ async function askFallbackAi(prompt) {
       console.error(`AI ${name} gagal:`, error.message);
     }
   }
-  if (lastError) throw new Error('Semua AI cadangan sedang tidak bisa dipakai. Coba lagi sebentar lagi.');
+  if (lastError) {
+    aiFailureCount += 1;
+    if (aiFailureCount >= 3) {
+      aiFailureCount = 0;
+      alertOwner('Semua AI cadangan gagal tiga kali. Cek kuota atau API key Z.ai, Groq, OpenRouter, dan Cloudflare.').catch(() => {});
+    }
+    throw new Error('Semua AI cadangan sedang tidak bisa dipakai. Coba lagi sebentar lagi.');
+  }
   return null;
 }
 
@@ -924,6 +941,40 @@ function containsAdultImageRequest(value) {
   return /(18\s*\+|dewasa|porno|porn|bokep|telanjang|nude|naked|seks|sex|erotis|sensual|payudara|tetek|memek|kontol|hentai|jav|onlyfans|bugil|mesum|syahwat)/i.test(text);
 }
 
+function isVirtex(value) {
+  const text = String(value || '');
+  if (text.length > 5000) return true;
+  const weird = [...text].filter((char) => /[\u0300-\u036f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/.test(char)).length;
+  return text.length > 200 && weird / text.length > 0.2;
+}
+
+function recordUsage(sender, feature) {
+  const key = normalizeJid(sender) || String(sender || 'tidak-dikenal');
+  botData.usage[key] ||= { total: 0, features: {} };
+  botData.usage[key].total += 1;
+  botData.usage[key].features[feature] = (botData.usage[key].features[feature] || 0) + 1;
+  saveBotData().catch(() => {});
+}
+
+async function alertOwner(message) {
+  const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
+  if (!activeSock || !ownerNumber || Date.now() - lastOwnerAlertAt < 10 * 60 * 1000) return;
+  lastOwnerAlertAt = Date.now();
+  await activeSock.sendMessage(`${ownerNumber}@s.whatsapp.net`, {
+    text: `Peringatan Bot Bildan:\n${message}`,
+  }).catch(() => {});
+}
+
+async function isBotGroupAdmin(sock, jid, botJids) {
+  const metadata = await sock.groupMetadata(jid).catch(() => null);
+  const participant = metadata?.participants.find((item) => (
+    botJids.has(normalizeJid(item.id))
+    || botJids.has(normalizeJid(item.lid))
+    || botJids.has(normalizeJid(item.phoneNumber))
+  ));
+  return Boolean(participant?.admin);
+}
+
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -985,6 +1036,7 @@ async function start() {
     retryRequestDelayMs: 2000,
   });
 
+  activeSock = sock;
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('call', async (calls) => {
     if (!antiCallMode) return;
@@ -1013,8 +1065,24 @@ async function start() {
   }, 60000);
   birthdayTimer.unref?.();
 
+  const healthTimer = setInterval(async () => {
+    const memoryMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+    if (memoryMb > 1500) {
+      await alertOwner(`RAM proses bot sudah ${memoryMb} MB. Server mungkin perlu direstart.`);
+    }
+    try {
+      const stats = await fs.statfs(__dirname);
+      const freeMb = Math.round((stats.bavail * stats.bsize) / 1024 / 1024);
+      if (freeMb < 300) {
+        await alertOwner(`Sisa disk server tinggal ${freeMb} MB. Bersihkan file yang tidak perlu.`);
+      }
+    } catch {}
+  }, 30 * 60 * 1000);
+  healthTimer.unref?.();
+
   let pairingRequested = false;
   let reconnectScheduled = false;
+  let wasDisconnected = false;
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
@@ -1035,9 +1103,12 @@ async function start() {
       }
     }
     if (connection === 'open') {
+      if (wasDisconnected) alertOwner('Bot sempat putus sambungan dan sekarang sudah tersambung lagi.').catch(() => {});
+      wasDisconnected = false;
       console.log('Bot tersambung. Tes dari nomor utamamu: kirim .menu, gambar, atau video ke nomor cadangan.');
     }
     if (connection === 'close') {
+      wasDisconnected = true;
       const code = lastDisconnect?.error?.output?.statusCode;
       console.log(`Sambungan putus dengan kode ${code || 'tidak diketahui'}.`);
       if (code === DisconnectReason.loggedOut) {
@@ -1059,17 +1130,19 @@ async function start() {
   });
 
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
-    if (action !== 'add' || ghostMode || ghostChats.has(id) || privateOnlyMode || maintenanceMode) return;
+    if (!['add', 'remove'].includes(action) || ghostMode || ghostChats.has(id) || privateOnlyMode || maintenanceMode) return;
     const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
-    const newcomers = [...new Set((participants || [])
+    const people = [...new Set((participants || [])
       .map((participant) => normalizeJid(participant?.id || participant))
       .filter((jid) => jid && !botJids.has(jid)))];
-    if (!newcomers.length) return;
-    const mentionsText = newcomers.map((jid) => `@${jid.split('@')[0]}`).join(' ');
+    if (!people.length) return;
+    const mentionsText = people.map((jid) => `@${jid.split('@')[0]}`).join(' ');
     await sock.sendMessage(id, {
-      text: `Selamat datang ${mentionsText}!\n\nAku Bot Bildan. Ketik .menu untuk melihat fitur, atau tag aku kalau mau bertanya.`,
-      mentions: newcomers,
-    }).catch((error) => console.error('Gagal menyapa anggota baru:', error.message));
+      text: action === 'add'
+        ? `Selamat datang ${mentionsText}!\n\nAku Bot Bildan. Ketik .menu untuk melihat fitur, atau tag aku kalau mau bertanya.`
+        : `Sampai jumpa ${mentionsText}. Terima kasih sudah pernah bergabung di grup ini.`,
+      mentions: people,
+    }).catch((error) => console.error('Gagal mengirim sambutan/perpisahan:', error.message));
   });
 
   sock.ev.on('messages.upsert', async ({ messages }) => {
@@ -1105,6 +1178,75 @@ async function start() {
         || (content?.audioMessage && hasPendingSound)
         || (!isGroup && (content?.imageMessage || content?.videoMessage || content?.documentMessage)),
       );
+      const senderJid = normalizeJid(sender);
+      const senderAltJid = normalizeJid(msg.key.participantAlt || msg.key.remoteJidAlt);
+      if (!isOwner && (botData.blockedUsers.includes(senderJid) || botData.blockedUsers.includes(senderAltJid))) continue;
+      if (!isOwner && isVirtex(rawText)) continue;
+      const mediaLength = Number(
+        content?.documentMessage?.fileLength
+        || content?.videoMessage?.fileLength
+        || content?.imageMessage?.fileLength
+        || content?.audioMessage?.fileLength
+        || 0,
+      );
+      if (!isOwner && isBotTrigger && mediaLength > 20 * 1024 * 1024) {
+        await sock.sendMessage(jid, {
+          text: `File terlalu besar (${formatBytes(mediaLength)}). Batas bot 20 MB supaya server tidak berat.`,
+        }, { quoted: msg }).catch(() => {});
+        continue;
+      }
+      const isMediaMessage = Boolean(
+        content?.imageMessage || content?.videoMessage || content?.audioMessage
+        || content?.documentMessage || content?.stickerMessage,
+      );
+      if (!isOwner && isMediaMessage) {
+        const now = Date.now();
+        const mediaSpam = mediaSpamState.get(senderJid) || { times: [], mutedUntil: 0, noticeAt: 0 };
+        if (mediaSpam.mutedUntil > now) {
+          if (isGroup && await isBotGroupAdmin(sock, jid, botJids)) {
+            await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+          }
+          continue;
+        }
+        mediaSpam.times = mediaSpam.times.filter((time) => now - time < 60000);
+        mediaSpam.times.push(now);
+        if (mediaSpam.times.length > 8) {
+          mediaSpam.mutedUntil = now + 5 * 60000;
+          mediaSpam.times = [];
+          mediaSpamState.set(senderJid, mediaSpam);
+          if (isGroup && await isBotGroupAdmin(sock, jid, botJids)) {
+            await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+          }
+          await sock.sendMessage(jid, {
+            text: 'Kamu mengirim stiker/media terlalu banyak. Bot membisukanmu selama 5 menit.',
+          }).catch(() => {});
+          continue;
+        }
+        mediaSpamState.set(senderJid, mediaSpam);
+      }
+      if (!isOwner && isGroup && containsProfanity(rawText) && await isBotGroupAdmin(sock, jid, botJids)) {
+        await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+        const noticeKey = `profanity:${senderJid}`;
+        const lastNotice = spamState.get(noticeKey)?.noticeAt || 0;
+        if (Date.now() - lastNotice > 60000) {
+          spamState.set(noticeKey, { noticeAt: Date.now() });
+          await sock.sendMessage(jid, {
+            text: `@${senderJid.split('@')[0]} pesanmu dihapus karena memakai kata kasar.`,
+            mentions: [senderJid],
+          }).catch(() => {});
+        }
+        continue;
+      }
+      if (isBotTrigger) {
+        const feature = isBotMentioned || isBotReply ? 'tag/reply AI'
+          : text.startsWith('.') ? text.split(/\s+/)[0]
+          : content?.imageMessage ? 'gambar'
+          : content?.videoMessage ? 'video'
+          : content?.documentMessage ? 'dokumen'
+          : content?.audioMessage ? 'audio'
+          : 'lainnya';
+        recordUsage(sender, feature);
+      }
       const protocol = content?.protocolMessage;
       if (protocol?.type === 0 && protocol.key?.id) {
         const cached = messageCache.get(`${jid}:${protocol.key.id}`);
@@ -1147,6 +1289,51 @@ async function start() {
             if (buffer.length <= 20 * 1024 * 1024) cached.buffer = buffer;
           }).catch(() => {});
         }
+      }
+      if (['.blokir', '.bukablokir', '.daftarblokir', '.pemakaian'].includes(command)
+        || text.startsWith('.blokir ') || text.startsWith('.bukablokir ')) {
+        if (!isOwner) continue;
+        if (command === '.daftarblokir') {
+          await sock.sendMessage(jid, {
+            text: botData.blockedUsers.length
+              ? `Pengguna yang diblokir dari bot:\n${botData.blockedUsers.map((item, index) => `${index + 1}. @${item.split('@')[0]}`).join('\n')}`
+              : 'Belum ada pengguna yang diblokir dari bot.',
+            mentions: botData.blockedUsers,
+          });
+          continue;
+        }
+        if (command === '.pemakaian') {
+          const rows = Object.entries(botData.usage)
+            .sort((a, b) => b[1].total - a[1].total)
+            .slice(0, 15)
+            .map(([user, data], index) => {
+              const topFeature = Object.entries(data.features).sort((a, b) => b[1] - a[1])[0];
+              return `${index + 1}. @${user.split('@')[0]} - ${data.total} kali${topFeature ? `, terbanyak ${topFeature[0]} (${topFeature[1]})` : ''}`;
+            });
+          await sock.sendMessage(jid, {
+            text: rows.length ? `*Pemakaian Bot Bildan*\n\n${rows.join('\n')}` : 'Belum ada catatan pemakaian bot.',
+            mentions: Object.keys(botData.usage).slice(0, 15),
+          });
+          continue;
+        }
+        const targets = mentionedJids.filter((item) => !botJids.has(item));
+        if (!targets.length) {
+          await sock.sendMessage(jid, { text: `Tag orangnya. Contoh: ${command} @orang` });
+          continue;
+        }
+        if (command === '.blokir') {
+          botData.blockedUsers = [...new Set([...botData.blockedUsers, ...targets])];
+        } else {
+          botData.blockedUsers = botData.blockedUsers.filter((item) => !targets.includes(item));
+        }
+        await saveBotData();
+        await sock.sendMessage(jid, {
+          text: command === '.blokir'
+            ? `Sudah diblokir dari bot: ${targets.map((item) => `@${item.split('@')[0]}`).join(' ')}`
+            : `Blokir bot dibuka untuk: ${targets.map((item) => `@${item.split('@')[0]}`).join(' ')}`,
+          mentions: targets,
+        });
+        continue;
       }
       if (command === '.antidelete' || text.startsWith('.antidelete ')) {
         if (!isOwner) continue;
