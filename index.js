@@ -434,7 +434,7 @@ async function askOpenAiCompatible({ name, url, apiKey, models, prompt, maxToken
           temperature: 0.4,
           max_tokens: maxTokens,
         }),
-        signal: AbortSignal.timeout(120000),
+        signal: AbortSignal.timeout(25000),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -601,6 +601,14 @@ async function askOpenRouterWithRetry(prompt) {
 
 async function askGemini(prompt) {
   const apiKey = process.env.GEMINI_API_KEY;
+  if (process.env.ZAI_API_KEY || process.env.GROQ_API_KEY) {
+    try {
+      const fast = await askFallbackAi(prompt);
+      if (fast) return fast;
+    } catch (error) {
+      console.error('AI cepat gagal, mencoba Gemini:', error.message);
+    }
+  }
   if (!apiKey || Date.now() < geminiBlockedUntil) {
     const fallback = await askFallbackAi(prompt);
     if (fallback) return fallback;
@@ -1682,6 +1690,12 @@ async function start() {
             }, { quoted: msg });
             continue;
           }
+          if (/(nama|namaku|nama ku).*(siapa)|siapa.*(nama|namaku|nama ku)/i.test(question)) {
+            await sock.sendMessage(jid, {
+              text: `Namamu ${msg.pushName || 'belum terbaca dari WhatsApp'}.`,
+            }, { quoted: msg });
+            continue;
+          }
           if (/(pilih|acak|random).*(anggota|orang|member)|siapa yang paling (ganteng|cantik|keren|lucu|baik|pintar|rajin|hebat)/i.test(question)) {
             const metadata = await sock.groupMetadata(jid);
             const candidates = metadata.participants
@@ -1696,6 +1710,7 @@ async function start() {
               continue;
             }
           }
+          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
           const answer = await askGemini([
             'Kamu adalah Bot Bildan, bot WhatsApp ramah milik Bildan.',
             'Jawab pertanyaan anggota grup dalam Bahasa Indonesia yang santai, jelas, dan ringkas, maksimal sekitar 5 kalimat kecuali diminta lebih panjang.',
@@ -2012,6 +2027,7 @@ async function start() {
         if (!content?.documentMessage && text.startsWith('.rapikan ')) {
           const source = rawText.slice(9).trim();
           await sock.sendMessage(jid, { text: 'Sebentar, teksnya sedang kurapikan...' });
+          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
           const answer = await askGemini([
             'Rapikan teks berikut dalam Bahasa Indonesia baku dan ilmiah.',
             'Perbaiki ejaan, tanda baca, dan kalimat yang berantakan tanpa mengubah makna.',
@@ -2035,6 +2051,7 @@ async function start() {
             university: parts[5],
           };
           await sock.sendMessage(jid, { text: 'Sebentar, kerangka makalahnya sedang kususun...' });
+          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
           const answer = await askGemini([
             `Buatkan saya makalah lengkap untuk mahasiswa dengan judul: ${topic}`,
             'Isi harus baik, mendalam, terstruktur rapi, dan lengkap sesuai struktur makalah resmi.',
