@@ -112,7 +112,7 @@ const MENU = [
   'Kirim gambar dengan caption .stiker.',
   '',
   '*2. Buat stiker video bersuara*',
-  'Kirim video dengan caption .stiker. Video maksimal 10 detik pertama.',
+  'Kirim video dengan caption .stiker, atau balas video yang sudah ada dengan .stiker suara. Video maksimal 10 detik pertama.',
   '',
   '*3. Gabung gambar dan suara jadi stiker*',
   'Kirim gambar dengan caption .suara, lalu kirim voice note.',
@@ -1509,7 +1509,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -1546,6 +1546,109 @@ async function start() {
 
         if (command === '.ping') {
           await sock.sendMessage(jid, { text: 'pong, bot hidup.' });
+          continue;
+        }
+
+        const quotedRaw = messageContext?.quotedMessage;
+        const quotedContent = quotedRaw ? normalizeMessageContent(quotedRaw) : null;
+        const quotedMedia = quotedContent?.imageMessage || quotedContent?.videoMessage || quotedContent?.documentMessage;
+        if (quotedMedia && /^\.(stiker|stikersuara|kompres|ringkas|rapikan|suara)(\s|$)/.test(text)) {
+          const quotedMsg = {
+            key: {
+              remoteJid: jid,
+              participant: quotedParticipant || undefined,
+              id: messageContext?.stanzaId,
+              fromMe: botJids.has(quotedParticipant),
+            },
+            message: quotedRaw,
+          };
+          const buffer = await downloadBuffer(sock, quotedMsg);
+          if (quotedContent?.imageMessage && (command === '.stiker' || text.startsWith('.stiker '))) {
+            const sticker = await imageToSticker(buffer);
+            await sock.sendMessage(jid, { sticker }, { quoted: msg });
+            continue;
+          }
+          if (quotedContent?.imageMessage && (command === '.suara' || text.startsWith('.suara '))) {
+            pendingSoundImages.set(stateKey, { buffer, expiresAt: Date.now() + PENDING_TTL_MS });
+            await sock.sendMessage(jid, {
+              text: 'Gambar yang kamu balas diterima. Sekarang kirim voice note atau audio maksimal 10 detik.',
+            }, { quoted: msg });
+            continue;
+          }
+          if (quotedContent?.videoMessage && (command === '.stiker' || command === '.stikersuara' || text.startsWith('.stiker '))) {
+            await sock.sendMessage(jid, { text: 'Sebentar, video yang kamu balas sedang kubuat jadi stiker bersuara...' });
+            const result = await makeSoundSticker(buffer);
+            if (result.sound) {
+              try {
+                await sock.sendMessage(jid, { sticker: result.sticker, sound: result.sound }, { quoted: msg });
+              } catch (error) {
+                console.error('Gagal mengirim stiker bersuara dari pesan balasan:', error.message);
+                await sock.sendMessage(jid, { sticker: result.sticker }, { quoted: msg });
+                await sock.sendMessage(jid, {
+                  text: 'Stiker bergeraknya jadi, tetapi suara belum bisa dikirim ke akun ini.',
+                });
+              }
+            } else {
+              await sock.sendMessage(jid, { sticker: result.sticker }, { quoted: msg });
+              await sock.sendMessage(jid, { text: 'Video itu tidak mempunyai suara, jadi stikernya bergerak tanpa suara.' });
+            }
+            if (result.trimmed) {
+              await sock.sendMessage(jid, { text: 'Video dipotong menjadi 10 detik pertama supaya muat sebagai stiker.' });
+            }
+            continue;
+          }
+          if (command === '.kompres' && quotedContent?.imageMessage) {
+            const compressed = await compressImage(buffer);
+            await sock.sendMessage(jid, {
+              document: compressed.buffer,
+              mimetype: compressed.buffer === buffer ? quotedContent.imageMessage.mimetype || 'image/jpeg' : compressed.mimetype,
+              fileName: compressed.fileName,
+              caption: compressed.buffer === buffer
+                ? 'Gambarnya sudah kecil, jadi kukirim apa adanya.'
+                : `Gambar dikompres dari ${formatBytes(buffer.length)} menjadi ${formatBytes(compressed.buffer.length)}.`,
+            }, { quoted: msg });
+            continue;
+          }
+          if (command === '.kompres' && quotedContent?.documentMessage) {
+            const compressed = await compressPdf(buffer);
+            await sock.sendMessage(jid, {
+              document: compressed,
+              mimetype: 'application/pdf',
+              fileName: 'pdf-kompres.pdf',
+              caption: `PDF dikompres dari ${formatBytes(buffer.length)} menjadi ${formatBytes(compressed.length)}.`,
+            }, { quoted: msg });
+            continue;
+          }
+          if ((text.startsWith('.ringkas') || text.startsWith('.rapikan')) && quotedContent?.documentMessage) {
+            const doc = quotedContent.documentMessage;
+            await sock.sendMessage(jid, { text: 'Sebentar, dokumen yang kamu balas sedang kubaca...' });
+            const source = (await extractDocumentText(buffer, doc.fileName || 'dokumen', doc.mimetype || '')).trim();
+            if (!source) throw new Error('Teks dokumen tidak terbaca. Mungkin dokumennya hasil scan gambar.');
+            const isSummary = text.startsWith('.ringkas');
+            const chunks = [];
+            for (let i = 0; i < Math.min(source.length, 60000); i += 12000) chunks.push(source.slice(i, i + 12000));
+            const answers = [];
+            for (const chunk of chunks) {
+              answers.push(await askGemini(isSummary
+                ? `Ringkas dokumen berikut dalam Bahasa Indonesia. Tulis poin utama, kesimpulan, dan hal penting. Jangan menambah fakta di luar dokumen.\n\n${chunk}`
+                : `Rapikan dokumen berikut dalam Bahasa Indonesia baku dan ilmiah. Perbaiki ejaan, tanda baca, paragraf, dan kalimat tanpa mengubah makna. Jangan menambah data karangan. Kembalikan hanya teks hasil rapian.\n\n${chunk}`));
+            }
+            if (isSummary) {
+              await sendLongText(sock, jid, answers.join('\n\n'), 'ringkasan-dokumen.txt', isOwner);
+            } else {
+              const docx = await makeFormattedDocx(answers.join('\n\n'));
+              await sock.sendMessage(jid, {
+                document: docx,
+                mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                fileName: 'dokumen-rapi.docx',
+                caption: 'Dokumen yang kamu balas sudah dirapikan sebagai file Word.',
+              }, { quoted: msg });
+            }
+            continue;
+          }
+          await sock.sendMessage(jid, {
+            text: 'Perintah itu tidak cocok untuk media yang kamu balas. Balas video/gambar dengan .stiker, gambar dengan .suara atau .kompres, dan dokumen dengan .ringkas, .rapikan, atau .kompres.',
+          }, { quoted: msg });
           continue;
         }
 
