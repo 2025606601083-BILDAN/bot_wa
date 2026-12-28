@@ -62,12 +62,13 @@ const messageCache = new Map();
 const startedAt = Date.now();
 let geminiBlockedUntil = 0;
 const DATA_FILE = path.join(__dirname, 'data.json');
-let botData = { birthdays: {}, blockedUsers: [], usage: {} };
+let botData = { birthdays: {}, blockedUsers: [], usage: {}, limits: {} };
 try {
   botData = JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8'));
   botData.birthdays ||= {};
   botData.blockedUsers ||= [];
   botData.usage ||= {};
+  botData.limits ||= {};
 } catch {}
 async function saveBotData() {
   await fs.writeFile(DATA_FILE, JSON.stringify(botData, null, 2));
@@ -999,6 +1000,19 @@ function recordUsage(sender, feature) {
   saveBotData().catch(() => {});
 }
 
+function consumeDailyLimit(sender, feature, limit) {
+  const today = new Date().toISOString().slice(0, 10);
+  const key = `${today}:${normalizeJid(sender) || sender}:${feature}`;
+  const used = botData.limits[key] || 0;
+  if (used >= limit) return false;
+  botData.limits[key] = used + 1;
+  for (const oldKey of Object.keys(botData.limits)) {
+    if (!oldKey.startsWith(`${today}:`)) delete botData.limits[oldKey];
+  }
+  saveBotData().catch(() => {});
+  return true;
+}
+
 async function alertOwner(message) {
   const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
   if (!activeSock || !ownerNumber || Date.now() - lastOwnerAlertAt < 10 * 60 * 1000) return;
@@ -1570,6 +1584,10 @@ async function start() {
             }, { quoted: msg });
             continue;
           }
+          if (!isOwner && !consumeDailyLimit(sender, 'tts', 20)) {
+            await sock.sendMessage(jid, { text: 'Limit TTS kamu hari ini sudah habis, maksimal 20 kali per hari. Coba lagi besok ya.' }, { quoted: msg });
+            continue;
+          }
           await sock.sendMessage(jid, { text: 'Sebentar, teksnya sedang kubuat jadi voice note...' });
           const voice = await textToVoiceNote(spokenText.slice(0, 1000));
           await sock.sendMessage(jid, {
@@ -1590,6 +1608,10 @@ async function start() {
             },
             message: quotedRaw,
           };
+          if (!isOwner && !consumeDailyLimit(sender, 'stiker-reply', 20)) {
+            await sock.sendMessage(jid, { text: 'Limit stiker dari reply kamu hari ini sudah habis, maksimal 20 kali per hari. Coba lagi besok ya.' }, { quoted: msg });
+            continue;
+          }
           const buffer = await downloadBuffer(sock, quotedMsg);
           if (quotedContent?.imageMessage) {
             const sticker = await imageToSticker(buffer);
