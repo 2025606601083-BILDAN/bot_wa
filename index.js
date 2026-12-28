@@ -788,6 +788,42 @@ function containsOwnerInsult(value) {
   ).test(text);
 }
 
+function normalizeForFilter(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/4/g, 'a')
+    .replace(/1/g, 'i')
+    .replace(/3/g, 'e')
+    .replace(/0/g, 'o')
+    .replace(/5/g, 's')
+    .replace(/7/g, 't')
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function containsProfanity(value) {
+  const text = ` ${normalizeForFilter(value)} `;
+  const compact = text.replace(/\s+/g, '');
+  const words = [
+    'anjing', 'anying', 'anjir', 'anjrit', 'babi', 'celeng', 'kampang', 'kampret',
+    'bangsat', 'brengsek', 'bajingan', 'keparat', 'sialan', 'tolol', 'bego',
+    'bodoh', 'goblok', 'goblog', 'idiot', 'dungu', 'tai', 'taik', 'telek',
+    'kontol', 'memek', 'ngentot', 'jancok', 'jancuk', 'cok', 'asu', 'kirik',
+    'bedebah', 'laknat', 'sundal', 'sundala', 'pelacur', 'lonte', 'perek',
+    'jalang', 'germo', 'pantek', 'kalera', 'cilako', 'pukimak', 'bodat',
+    'ndasmu', 'raimu', 'matamu', 'cangkemmu', 'bujanginam', 'kimak', 'pepek',
+    'jembut', 'itil', 'burungkontol', 'bangsad', 'bangke', 'bangkai', 'setan',
+    'iblis', 'dajjal', 'kafir', 'murtad', 'haramjadah', 'anakharam', 'kurangajar',
+  ];
+  return words.some((word) => text.includes(` ${word} `) || (word.length >= 6 && compact.includes(word)));
+}
+
+function containsAdultImageRequest(value) {
+  const text = normalizeForFilter(value);
+  return /(18\s*\+|dewasa|porno|porn|bokep|telanjang|nude|naked|seks|sex|erotis|sensual|payudara|tetek|memek|kontol|hentai|jav|onlyfans|bugil|mesum|syahwat)/i.test(text);
+}
+
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -1122,6 +1158,12 @@ async function start() {
       if (!isOwner && isBotTrigger && containsOwnerInsult(rawText)) {
         await sock.sendMessage(jid, {
           text: 'Aku tidak bisa dipakai untuk menjelekkan Bildan, pemilik bot ini.',
+        }, { quoted: msg }).catch(() => {});
+        continue;
+      }
+      if (!isOwner && isBotTrigger && containsProfanity(rawText)) {
+        await sock.sendMessage(jid, {
+          text: 'Maaf, aku tidak menanggapi perintah yang memakai kata kasar. Tulis ulang dengan bahasa yang sopan ya.',
         }, { quoted: msg }).catch(() => {});
         continue;
       }
@@ -1479,6 +1521,12 @@ async function start() {
         if (!content?.documentMessage && text.startsWith('.bot ')) {
           const request = rawText.slice(5).trim();
           if (/^(carikan|cari|tampilkan|kirimkan|kirim)\b.*\b(gambar|foto)\b/i.test(request)) {
+            if (!isOwner && containsAdultImageRequest(request)) {
+              await sock.sendMessage(jid, {
+                text: 'Maaf, pencarian gambar 18+ hanya bisa diminta oleh pemilik bot.',
+              }, { quoted: msg });
+              continue;
+            }
             await sock.sendMessage(jid, { text: 'Sebentar, gambarnya sedang kucari...' });
             const result = await searchImage(request);
             await sock.sendMessage(jid, { image: result.buffer, caption: result.caption });
