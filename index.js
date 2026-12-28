@@ -1438,6 +1438,7 @@ async function start() {
         if (command === '.updatebot') {
           await sock.sendMessage(jid, { text: 'Bot sedang mengambil update dari GitHub. Tunggu sebentar...' });
           try {
+            await run('git', ['checkout', '--', 'package.json', 'package-lock.json']).catch(() => {});
             const pull = await run('git', ['pull', '--ff-only']);
             await run('npm', ['install']);
             await run(process.execPath, ['--check', 'index.js']);
