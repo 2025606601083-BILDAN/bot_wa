@@ -1420,7 +1420,7 @@ async function start() {
         await sock.sendMessage(jid, { text: `Mode ghost ${activeHere ? 'aktif di chat ini. Bot diam untuk semua orang selain kamu.' : 'mati di chat ini. Bot membalas seperti biasa.'}` });
         continue;
       }
-      const ownerControls = ['.maintenance', '.privateonly', '.grouponly', '.anticall', '.statusbot', '.restartbot'];
+      const ownerControls = ['.maintenance', '.privateonly', '.grouponly', '.anticall', '.statusbot', '.restartbot', '.updatebot'];
       if (ownerControls.some((name) => command === name || text.startsWith(`${name} `))) {
         if (!isOwner) continue;
         const action = text.split(/\s+/)[1] || 'status';
@@ -1435,6 +1435,30 @@ async function start() {
           if (groupOnlyMode) privateOnlyMode = false;
         }
         if (command.startsWith('.anticall') || text.startsWith('.anticall ')) antiCallMode = setMode(antiCallMode);
+        if (command === '.updatebot') {
+          await sock.sendMessage(jid, { text: 'Bot sedang mengambil update dari GitHub. Tunggu sebentar...' });
+          try {
+            const pull = await run('git', ['pull', '--ff-only']);
+            await run('npm', ['install']);
+            await run(process.execPath, ['--check', 'index.js']);
+            await sock.sendMessage(jid, {
+              text: `Update selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`,
+            });
+            const child = spawn(process.execPath, ['--env-file-if-exists=.env', 'index.js'], {
+              cwd: process.cwd(),
+              env: process.env,
+              detached: true,
+              stdio: 'ignore',
+            });
+            child.unref();
+            setTimeout(() => process.exit(0), 1000);
+          } catch (error) {
+            await sock.sendMessage(jid, {
+              text: `Update gagal, bot lama tetap berjalan. ${String(error.stderr || error.message || '').slice(-700)}`,
+            });
+          }
+          continue;
+        }
         if (command === '.restartbot') {
           await sock.sendMessage(jid, { text: 'Bot memulai ulang. Tunggu sebentar lalu ketik .ping.' });
           const child = spawn(process.execPath, process.argv.slice(1), {
