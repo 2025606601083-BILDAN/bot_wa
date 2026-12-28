@@ -54,6 +54,7 @@ let groupOnlyMode = false;
 let antiCallMode = false;
 const spamState = new Map();
 const mediaSpamState = new Map();
+const minuteLimitState = new Map();
 let activeSock = null;
 let aiFailureCount = 0;
 let lastOwnerAlertAt = 0;
@@ -1000,16 +1001,16 @@ function recordUsage(sender, feature) {
   saveBotData().catch(() => {});
 }
 
-function consumeDailyLimit(sender, feature, limit) {
-  const today = new Date().toISOString().slice(0, 10);
-  const key = `${today}:${normalizeJid(sender) || sender}:${feature}`;
-  const used = botData.limits[key] || 0;
-  if (used >= limit) return false;
-  botData.limits[key] = used + 1;
-  for (const oldKey of Object.keys(botData.limits)) {
-    if (!oldKey.startsWith(`${today}:`)) delete botData.limits[oldKey];
+function consumeMinuteLimit(sender, feature, limit) {
+  const now = Date.now();
+  const key = `${normalizeJid(sender) || sender}:${feature}`;
+  const times = (minuteLimitState.get(key) || []).filter((time) => now - time < 60000);
+  if (times.length >= limit) {
+    minuteLimitState.set(key, times);
+    return false;
   }
-  saveBotData().catch(() => {});
+  times.push(now);
+  minuteLimitState.set(key, times);
   return true;
 }
 
@@ -1584,8 +1585,8 @@ async function start() {
             }, { quoted: msg });
             continue;
           }
-          if (!isOwner && !consumeDailyLimit(sender, 'tts', 20)) {
-            await sock.sendMessage(jid, { text: 'Limit TTS kamu hari ini sudah habis, maksimal 20 kali per hari. Coba lagi besok ya.' }, { quoted: msg });
+          if (!isOwner && !consumeMinuteLimit(sender, 'tts', 2)) {
+            await sock.sendMessage(jid, { text: 'Terlalu cepat. Limit TTS maksimal 2 kali per menit per orang. Tunggu sebentar ya.' }, { quoted: msg });
             continue;
           }
           await sock.sendMessage(jid, { text: 'Sebentar, teksnya sedang kubuat jadi voice note...' });
@@ -1608,8 +1609,8 @@ async function start() {
             },
             message: quotedRaw,
           };
-          if (!isOwner && !consumeDailyLimit(sender, 'stiker-reply', 20)) {
-            await sock.sendMessage(jid, { text: 'Limit stiker dari reply kamu hari ini sudah habis, maksimal 20 kali per hari. Coba lagi besok ya.' }, { quoted: msg });
+          if (!isOwner && !consumeMinuteLimit(sender, 'stiker-reply', 2)) {
+            await sock.sendMessage(jid, { text: 'Terlalu cepat. Limit stiker dari reply maksimal 2 kali per menit per orang. Tunggu sebentar ya.' }, { quoted: msg });
             continue;
           }
           const buffer = await downloadBuffer(sock, quotedMsg);
