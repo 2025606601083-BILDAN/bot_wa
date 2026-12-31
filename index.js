@@ -39,6 +39,13 @@ const {
   removeWhitelistEntry,
   displayEntry,
 } = require('./coding-access');
+const {
+  parseProjectFiles,
+  ensureReadme,
+  createZip,
+  projectZipName,
+  looksLikeProjectRequest,
+} = require('./coding-project');
 
 const execFileAsync = promisify(execFile);
 
@@ -80,8 +87,15 @@ try {
   botData.limits ||= {};
   botData.codingWhitelist ||= [];
 } catch {}
-async function saveBotData() {
-  await fs.writeFile(DATA_FILE, JSON.stringify(botData, null, 2));
+let saveBotDataQueue = Promise.resolve();
+function saveBotData() {
+  const snapshot = JSON.stringify(botData, null, 2);
+  saveBotDataQueue = saveBotDataQueue.then(async () => {
+    const tempFile = `${DATA_FILE}.tmp`;
+    await fs.writeFile(tempFile, snapshot);
+    await fs.rename(tempFile, DATA_FILE);
+  });
+  return saveBotDataQueue;
 }
 function pollText(poll) {
   const counts = poll.options.map(() => 0);
@@ -196,6 +210,7 @@ const MENU = [
   '',
   '*22. Mode coding*',
   'Ketik .coding lalu permintaan codingmu, atau balas pesan kode dengan .coding.',
+  'Permintaan proyek/aplikasi dikirim sebagai ZIP berisi file kode dan README cara menjalankan. Pertanyaan atau perbaikan kecil dijawab teks.',
   'Mode ini khusus pemilik bot dan orang yang sudah diizinkan pemilik. Untuk tanya umum pakai .ai.',
   '',
   '*23. Unduh MP4 langsung*',
@@ -467,6 +482,9 @@ async function askOpenAiCompatible({ name, url, apiKey, models, prompt, maxToken
       // reasoning_content sengaja tidak dipakai, dan blok <think> dibuang
       // supaya proses berpikir model tidak bocor ke jawaban WhatsApp.
       const text = joined.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      if (data.choices?.[0]?.finish_reason === 'length') {
+        throw new Error(`${name} memberi jawaban terpotong.`);
+      }
       if (!text) throw new Error(`${name} tidak memberi jawaban.`);
       return text;
     } catch (error) {
@@ -625,7 +643,9 @@ async function askOpenRouter(prompt) {
     const message = data.error?.message || `OpenRouter menolak permintaan (${response.status}).`;
     throw new Error(message);
   }
-  const text = String(data.choices?.[0]?.message?.content || '').trim();
+  const text = String(data.choices?.[0]?.message?.content || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (data.choices?.[0]?.finish_reason === 'length') throw new Error('OpenRouter memberi jawaban terpotong.');
   if (!text) throw new Error('AI tidak memberi jawaban. Coba lagi sebentar lagi.');
   return text;
 }
@@ -645,7 +665,9 @@ async function askOpenRouterWithRetry(prompt) {
 
 async function askGemini(prompt) {
   const apiKey = process.env.GEMINI_API_KEY;
+  let fallbackTried = false;
   if (process.env.ZAI_API_KEY || process.env.GROQ_API_KEY || process.env.ADAPTION_API_KEY) {
+    fallbackTried = true;
     try {
       const fast = await askFallbackAi(prompt);
       if (fast) return fast;
@@ -654,9 +676,11 @@ async function askGemini(prompt) {
     }
   }
   if (!apiKey || Date.now() < geminiBlockedUntil) {
-    const fallback = await askFallbackAi(prompt);
-    if (fallback) return fallback;
-    throw new Error('Fitur AI belum aktif. API key AI belum dipasang di server.');
+    if (!fallbackTried) {
+      const fallback = await askFallbackAi(prompt);
+      if (fallback) return fallback;
+    }
+    throw new Error('Fitur AI belum aktif atau semua AI sedang gagal. Coba lagi sebentar lagi.');
   }
   try {
     const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
@@ -691,8 +715,10 @@ async function askGemini(prompt) {
     return text;
   } catch (error) {
     console.error('AI Gemini gagal:', error.message);
-    const fallback = await askFallbackAi(prompt);
-    if (fallback) return fallback;
+    if (!fallbackTried) {
+      const fallback = await askFallbackAi(prompt);
+      if (fallback) return fallback;
+    }
     throw error;
   }
 }
@@ -1266,8 +1292,10 @@ async function start() {
       const stateKey = `${jid}:${sender}`;
 
       const content = normalizeMessageContent(msg.message);
-      const rawText = getRawText(content);
-      const text = getText(content);
+      const rawText = getRawText(content)
+        .replace(/^\.+\s*(?=[a-zA-Z])/, '.')
+        .replace(/^\.\s+(?=[a-zA-Z])/, '.');
+      const text = rawText.toLowerCase();
       const command = text.replace(/[.!]+$/, '');
       const hasPendingSound = pendingSoundImages.has(stateKey);
       const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
@@ -1472,10 +1500,10 @@ async function start() {
         await sock.sendMessage(jid, { text: `Mode ghost ${activeHere ? 'aktif di chat ini. Bot diam untuk semua orang selain kamu.' : 'mati di chat ini. Bot membalas seperti biasa.'}` });
         continue;
       }
-      if (/^\.(whitelist|unwhitelist|daftarwhitelist)[.!]?($|\s)/.test(text)) {
+      if (/^\.(whitelist|unwhitelist|daftarwhitelist)[.!:]?($|\s|@|\d)/.test(text)) {
         if (!isOwner) continue;
         const isRemove = text.startsWith('.unwhitelist');
-        const arg = rawText.replace(/^\.(?:whitelist|unwhitelist|daftarwhitelist)[.!]?\s*/i, '').trim();
+        const arg = rawText.replace(/^\.(?:whitelist|unwhitelist|daftarwhitelist)[.!:]?\s*/i, '').trim();
         if (!arg && !mentionedJids.length) {
           const list = botData.codingWhitelist || [];
           await sock.sendMessage(jid, {
@@ -1533,6 +1561,7 @@ async function start() {
             await run(process.execPath, ['--check', 'index.js']);
             await run(process.execPath, ['--check', 'download-mp4.js']);
             await run(process.execPath, ['--check', 'coding-access.js']);
+            await run(process.execPath, ['--check', 'coding-project.js']);
             await sock.sendMessage(jid, {
               text: `Update selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`,
             });
@@ -1585,7 +1614,7 @@ async function start() {
               `AI OpenRouter: ${process.env.OPENROUTER_API_KEY ? 'terpasang' : 'belum'}`,
               `AI Cloudflare: ${process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN ? 'terpasang' : 'belum'}`,
               `Unduh MP4: khusus pemilik (.downloadmp4)`,
-              `Mode coding: pemilik + ${(botData.codingWhitelist || []).length} whitelist`,
+              `Mode coding: pemilik + ${(botData.codingWhitelist || []).length} whitelist (proyek dikirim ZIP)`,
 
             ].join('\n'),
           });
@@ -2126,7 +2155,7 @@ async function start() {
           continue;
         }
 
-        if (!content?.documentMessage && /^\.coding[.!:]?(\s|$)/.test(text)) {
+        if (!content?.documentMessage && /^\.coding[.!:]?(\s|$|[a-z])/.test(text)) {
           const allowed = isCodingAllowed(botData.codingWhitelist, {
             isOwner,
             senderNumber,
@@ -2158,7 +2187,13 @@ async function start() {
           await sock.sendPresenceUpdate('composing', jid).catch(() => {});
           const answer = await askGemini([
             'Kamu asisten coding senior. Jawab dalam Bahasa Indonesia.',
-            'Beri kode yang bisa langsung dipakai dalam blok kode dengan nama bahasanya, lalu penjelasan singkat cara kerja dan cara menjalankannya.',
+            'Putuskan bentuk jawaban dari permintaan pengguna:',
+            '1. Bila pengguna meminta membuat aplikasi, website, sistem, program, script, game, atau proyek yang bisa dijalankan, keluarkan file-file proyek HANYA dalam format persis berikut untuk setiap file:',
+            '===FILE: path/relatif/namafile.ext===',
+            '(isi file lengkap)',
+            '===END FILE===',
+            'Path harus relatif, tanpa ../, tanpa path absolut, maksimal 20 file. Jangan buat file .env, executable, .sh, .bat, atau .ps1. Bila butuh contoh konfigurasi, pakai .env.example tanpa rahasia asli. Sertakan file utama dan dependensi seperlunya (package.json/composer.json/requirements.txt) agar tinggal dijalankan. Di luar blok file, tulis ringkasan singkat saja.',
+            '2. Bila pengguna hanya bertanya, minta penjelasan, atau minta perbaikan potongan kecil, jawab teks biasa dengan blok kode seperlunya. JANGAN memakai format ===FILE=== untuk jawaban teks.',
             'Kalau ada error yang dilaporkan, tunjukkan penyebab paling mungkin dan perbaikannya, jangan mengarang isi file yang tidak diberikan.',
             'Jangan mengaku sudah menjalankan kode. Kalau konteks kurang, sebutkan asumsi yang kamu pakai.',
             'Jangan menjelekkan Bildan, pemilik bot ini.',
@@ -2166,7 +2201,30 @@ async function start() {
             quotedCode ? `Kode/pesan yang dibalas:\n${quotedCode}\n` : '',
             `Permintaan: ${request || 'Jelaskan dan perbaiki kode di atas.'}`,
           ].join('\n'));
-          await sendLongText(sock, jid, answer, 'jawaban-coding.txt', isOwner);
+          const parsed = parseProjectFiles(answer);
+          if (parsed.files.length) {
+            const projectFiles = ensureReadme(parsed.files, request);
+            const zip = createZip(projectFiles);
+            const fileName = projectZipName(request || 'proyek-coding');
+            const rejectedNote = parsed.rejected.length
+              ? `\nCatatan: ${parsed.rejected.length} file ditolak demi keamanan/batas ukuran dan tidak masuk ZIP.`
+              : '';
+            await sock.sendMessage(jid, {
+              document: zip,
+              mimetype: 'application/zip',
+              fileName,
+              caption: `Selesai. ZIP berisi ${projectFiles.length} file termasuk README cara menjalankan. Ekstrak lalu ikuti README-nya.${rejectedNote}`,
+            }, { quoted: msg });
+          } else if (looksLikeProjectRequest(request)) {
+            await sock.sendMessage(jid, {
+              document: Buffer.from(answer, 'utf8'),
+              mimetype: 'text/markdown',
+              fileName: 'hasil-coding.md',
+              caption: 'Hasilnya kukirim sebagai file teks karena struktur file proyeknya tidak terbaca untuk dijadikan ZIP. Isi jawabannya tidak hilang; minta ulang dengan kata "buatkan proyek" bila mau ZIP.',
+            }, { quoted: msg });
+          } else {
+            await sendLongText(sock, jid, answer, 'jawaban-coding.txt', isOwner);
+          }
           continue;
         }
 

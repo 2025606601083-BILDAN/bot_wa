@@ -10,7 +10,7 @@ Bot WhatsApp pribadi Bildan:
 - Kirim PDF dengan caption `.pecah 1-3`, bot mengambil halaman tersebut.
 - Kirim PDF, DOCX, TXT, atau MD dengan caption `.ringkas` atau `.rapikan`, bot memakai Gemini.
 - `.ai pertanyaan`, `.rapikan teks`, dan `.makalah topik` memakai rantai AI (Z.ai, Groq, Adaption, OpenRouter, Cloudflare, Gemini).
-- `.coding permintaan` mode coding khusus pemilik dan whitelist. Pemilik menambah orang dengan `.whitelist 08xxxxxxxxxx`, menghapus dengan `.unwhitelist 08xxxxxxxxxx`, dan melihat daftar dengan `.whitelist`. Daftar tersimpan di `data.json` server dan tidak hilang saat update.
+- `.coding permintaan` mode coding khusus pemilik dan whitelist. Permintaan proyek/aplikasi dikirim sebagai dokumen ZIP berisi file kode dan `README.md` cara menjalankan (maksimal 30 file, total 1 MB; path berbahaya, executable, dan `.env` ditolak). Pertanyaan atau perbaikan kecil dijawab teks; bila struktur proyek tidak terbaca, hasil dikirim sebagai file `hasil-coding.md`. Kode hasil model tidak dijalankan di server bot. Pemilik menambah orang dengan `.whitelist 08xxxxxxxxxx`, menghapus dengan `.unwhitelist 08xxxxxxxxxx`, dan melihat daftar dengan `.whitelist`. Daftar tersimpan di `data.json` server dan tidak hilang saat update.
 - `.downloadmp4 tautan` khusus pemilik: mengunduh file MP4 langsung lewat HTTPS (maksimal 32 MB) dan mengirimnya sebagai dokumen. Halaman tontonan tidak bisa.
 - `.menu` menampilkan menu.
 - `.ping` memeriksa bot hidup.

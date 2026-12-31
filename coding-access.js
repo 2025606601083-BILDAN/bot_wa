@@ -18,8 +18,7 @@ function normalizePhone(input) {
 // (@s.whatsapp.net) atau LID (@lid); LID disimpan apa adanya supaya
 // tetap cocok walau nomor aslinya tidak terlihat.
 function parseWhitelistTarget(textArg, mentionedJids = []) {
-  const fromText = normalizePhone(textArg);
-  if (fromText) return fromText;
+  // Tag orang didahulukan: teks perintah bisa memuat angka lain.
   for (const jid of mentionedJids) {
     const [user, server] = String(jid || '').split('@');
     if (!user || !server) continue;
@@ -27,7 +26,7 @@ function parseWhitelistTarget(textArg, mentionedJids = []) {
     const phone = normalizePhone(user.split(':')[0]);
     if (phone) return phone;
   }
-  return '';
+  return normalizePhone(textArg);
 }
 
 function isCodingAllowed(entries, identity = {}) {
