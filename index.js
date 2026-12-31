@@ -72,6 +72,8 @@ const spamState = new Map();
 const mediaSpamState = new Map();
 const minuteLimitState = new Map();
 let activeSock = null;
+let birthdayTimer = null;
+let healthTimer = null;
 let aiFailureCount = 0;
 let lastOwnerAlertAt = 0;
 const antiDeleteChats = new Set();
@@ -79,24 +81,63 @@ const messageCache = new Map();
 const startedAt = Date.now();
 let geminiBlockedUntil = 0;
 const DATA_FILE = path.join(__dirname, 'data.json');
-let botData = { birthdays: {}, blockedUsers: [], usage: {}, limits: {} };
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeBotData(value) {
+  const data = isPlainObject(value) ? { ...value } : {};
+  const birthdays = {};
+  if (isPlainObject(data.birthdays)) {
+    for (const [chatId, list] of Object.entries(data.birthdays)) {
+      if (!Array.isArray(list)) continue;
+      birthdays[chatId] = list.filter((item) => isPlainObject(item)
+        && typeof item.name === 'string'
+        && Number.isFinite(Number(item.day))
+        && Number.isFinite(Number(item.month)))
+        .map((item) => ({ ...item, day: Number(item.day), month: Number(item.month) }));
+    }
+  }
+  const usage = {};
+  if (isPlainObject(data.usage)) {
+    for (const [user, entry] of Object.entries(data.usage)) {
+      if (!isPlainObject(entry)) continue;
+      const features = {};
+      if (isPlainObject(entry.features)) {
+        for (const [feature, count] of Object.entries(entry.features)) {
+          if (Number.isFinite(Number(count))) features[feature] = Number(count);
+        }
+      }
+      usage[user] = { ...entry, total: Number.isFinite(Number(entry.total)) ? Number(entry.total) : 0, features };
+    }
+  }
+  data.birthdays = birthdays;
+  data.blockedUsers = Array.isArray(data.blockedUsers)
+    ? [...new Set(data.blockedUsers.filter((item) => typeof item === 'string' && item))]
+    : [];
+  data.usage = usage;
+  data.limits = isPlainObject(data.limits) ? data.limits : {};
+  data.codingWhitelist = Array.isArray(data.codingWhitelist)
+    ? [...new Set(data.codingWhitelist.filter((item) => typeof item === 'string' && item))]
+    : [];
+  if (typeof data.lastBirthdayGreeting !== 'string') delete data.lastBirthdayGreeting;
+  return data;
+}
+
+let botData = normalizeBotData(null);
 try {
-  botData = JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8'));
-  botData.birthdays ||= {};
-  botData.blockedUsers ||= [];
-  botData.usage ||= {};
-  botData.limits ||= {};
-  botData.codingWhitelist ||= [];
+  botData = normalizeBotData(JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8')));
 } catch {}
 let saveBotDataQueue = Promise.resolve();
 function saveBotData() {
   const snapshot = JSON.stringify(botData, null, 2);
-  saveBotDataQueue = saveBotDataQueue.then(async () => {
+  const run = saveBotDataQueue.catch(() => {}).then(async () => {
     const tempFile = `${DATA_FILE}.tmp`;
     await fs.writeFile(tempFile, snapshot);
     await fs.rename(tempFile, DATA_FILE);
   });
-  return saveBotDataQueue;
+  saveBotDataQueue = run;
+  return run;
 }
 function pollText(poll) {
   const counts = poll.options.map(() => 0);
@@ -112,20 +153,31 @@ function pollText(poll) {
   ].join('\n');
 }
 
+const HEAVY_TASK_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
 async function acquireHeavyTask() {
   if (activeHeavyTasks < MAX_HEAVY_TASKS) {
     activeHeavyTasks += 1;
     return 0;
   }
   const position = heavyTaskWaiters.length + 1;
-  await new Promise((resolve) => heavyTaskWaiters.push(resolve));
+  await new Promise((resolve, reject) => {
+    const waiter = { resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const index = heavyTaskWaiters.indexOf(waiter);
+      if (index >= 0) heavyTaskWaiters.splice(index, 1);
+      reject(new Error('Antrean bot terlalu lama. Coba lagi sebentar lagi ya.'));
+    }, HEAVY_TASK_WAIT_TIMEOUT_MS);
+    waiter.timer.unref?.();
+    heavyTaskWaiters.push(waiter);
+  });
   return position;
 }
 
 function releaseHeavyTask() {
   const next = heavyTaskWaiters.shift();
   if (next) {
-    next();
+    clearTimeout(next.timer);
+    next.resolve();
   } else {
     activeHeavyTasks = Math.max(0, activeHeavyTasks - 1);
   }
@@ -642,18 +694,26 @@ async function askOpenRouter(prompt) {
       temperature: 0.4,
       max_tokens: 8000,
     }),
-    signal: AbortSignal.timeout(120000),
+    signal: AbortSignal.timeout(60000),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = data.error?.message || `OpenRouter menolak permintaan (${response.status}).`;
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
   const text = String(data.choices?.[0]?.message?.content || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (data.choices?.[0]?.finish_reason === 'length') throw new Error('OpenRouter memberi jawaban terpotong.');
   if (!text) throw new Error('AI tidak memberi jawaban. Coba lagi sebentar lagi.');
   return text;
+}
+
+function isTransientAiError(error) {
+  const status = Number(error?.status || 0);
+  if (!status) return true;
+  return [408, 409, 425, 429, 500, 502, 503, 504].includes(status);
 }
 
 async function askOpenRouterWithRetry(prompt) {
@@ -663,7 +723,8 @@ async function askOpenRouterWithRetry(prompt) {
       return await askOpenRouter(prompt);
     } catch (error) {
       lastError = error;
-      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
+      if (!isTransientAiError(error)) break;
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
     }
   }
   throw lastError;
@@ -1189,7 +1250,8 @@ async function start() {
     }
   });
 
-  const birthdayTimer = setInterval(async () => {
+  if (birthdayTimer) clearInterval(birthdayTimer);
+  birthdayTimer = setInterval(async () => {
     const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
     if (now.getHours() !== 7 || now.getMinutes() !== 0) return;
     const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
@@ -1207,7 +1269,8 @@ async function start() {
   }, 60000);
   birthdayTimer.unref?.();
 
-  const healthTimer = setInterval(async () => {
+  if (healthTimer) clearInterval(healthTimer);
+  healthTimer = setInterval(async () => {
     const memoryMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
     if (memoryMb > 1500) {
       await alertOwner(`RAM proses bot sudah ${memoryMb} MB. Server mungkin perlu direstart.`);
@@ -1289,6 +1352,7 @@ async function start() {
 
   sock.ev.on('messages.upsert', async ({ messages }) => {
     for (const msg of messages) {
+     try {
       if (!msg.message || msg.key.fromMe) continue;
 
       const jid = msg.key.remoteJid;
@@ -1300,9 +1364,11 @@ async function start() {
       const content = normalizeMessageContent(msg.message);
       const rawText = getRawText(content)
         .replace(/^\.+\s*(?=[a-zA-Z])/, '.')
-        .replace(/^\.\s+(?=[a-zA-Z])/, '.');
+        .replace(/^\.\s+(?=[a-zA-Z])/, '.')
+        .replace(/^\.(?!dl\b|download\b|tiktok\b|ig\b|fb\b|yt\b)([a-zA-Z]+):\s*(?=$|\d|@|[a-zA-Z])/, '.$1 ')
+        .trim();
       const text = rawText.toLowerCase();
-      const command = text.replace(/[.!]+$/, '');
+      const command = (text.split(/\s+/)[0] || '').replace(/[.!:]+$/, '');
       const hasPendingSound = pendingSoundImages.has(stateKey);
       const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
       const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
@@ -2521,6 +2587,19 @@ async function start() {
       } finally {
         if (isHeavyTask) releaseHeavyTask();
       }
+     } catch (error) {
+      console.error('Gagal memproses pesan:', error);
+      const errorJid = msg.key?.remoteJid;
+      let errorText = '';
+      try {
+        errorText = getRawText(normalizeMessageContent(msg.message)).trim();
+      } catch {}
+      if (errorJid && errorJid !== 'status@broadcast' && errorText.startsWith('.')) {
+        await sock.sendMessage(errorJid, {
+          text: 'Maaf, perintah itu gagal diproses. Coba lagi sebentar lagi ya.',
+        }, { quoted: msg }).catch(() => {});
+      }
+     }
     }
   });
 }

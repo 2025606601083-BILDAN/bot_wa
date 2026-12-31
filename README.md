@@ -14,6 +14,8 @@ Bot WhatsApp pribadi Bildan:
 - `.downloadmp4 tautan` khusus pemilik: mengunduh file MP4 langsung lewat HTTPS (maksimal 32 MB) dan mengirimnya sebagai dokumen. Halaman tontonan tidak bisa.
 - `.menu` menampilkan menu.
 - `.ping` memeriksa bot hidup.
+- Perintah juga dikenali dengan tanda titik dua sesudah nama perintah, misalnya `.menu:`, `.ping:`, `.ai: jelaskan jaringan`, dan `.gambar: kucing oranye`. Titik dua di dalam argumen, misalnya jam `12:30` atau tautan `https://`, tidak diubah.
+- Khusus pemilik: `.statusbot` melihat keadaan bot, `.updatebot` mengambil update dari GitHub lalu memulai ulang bot tanpa restart server, dan `.restartbot` memulai ulang bot saja.
 - `.bot carikan gambar tentang bumi` mencari dan mengirim satu gambar dari Wikipedia.
 - Di grup, bot hanya membalas perintah yang diawali titik dan mengabaikan chat biasa.
 
