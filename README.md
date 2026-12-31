@@ -9,7 +9,9 @@ Bot WhatsApp pribadi Bildan:
 - Kirim PDF dengan caption `.gabung` satu per satu, lalu `.selesai`, bot membalas PDF gabungan.
 - Kirim PDF dengan caption `.pecah 1-3`, bot mengambil halaman tersebut.
 - Kirim PDF, DOCX, TXT, atau MD dengan caption `.ringkas` atau `.rapikan`, bot memakai Gemini.
-- `.ai pertanyaan`, `.rapikan teks`, dan `.makalah topik` memakai Gemini.
+- `.ai pertanyaan`, `.rapikan teks`, dan `.makalah topik` memakai rantai AI (Z.ai, Groq, Adaption, OpenRouter, Cloudflare, Gemini).
+- `.coding permintaan` mode coding khusus pemilik dan whitelist. Pemilik menambah orang dengan `.whitelist 08xxxxxxxxxx`, menghapus dengan `.unwhitelist 08xxxxxxxxxx`, dan melihat daftar dengan `.whitelist`. Daftar tersimpan di `data.json` server dan tidak hilang saat update.
+- `.downloadmp4 tautan` khusus pemilik: mengunduh file MP4 langsung lewat HTTPS (maksimal 32 MB) dan mengirimnya sebagai dokumen. Halaman tontonan tidak bisa.
 - `.menu` menampilkan menu.
 - `.ping` memeriksa bot hidup.
 - `.bot carikan gambar tentang bumi` mencari dan mengirim satu gambar dari Wikipedia.
@@ -55,6 +57,8 @@ ZAI_API_KEY=isi_api_key_zai
 ZAI_MODEL=glm-4.7-flash
 GROQ_API_KEY=isi_api_key_groq
 GROQ_MODEL=openai/gpt-oss-120b
+ADAPTION_API_KEY=isi_api_key_adaption
+ADAPTION_MODEL=glm-5.3-flash
 OPENROUTER_API_KEY=isi_api_key_openrouter
 OPENROUTER_MODEL=openrouter/free
 CLOUDFLARE_ACCOUNT_ID=isi_account_id_cloudflare
@@ -64,7 +68,7 @@ CLOUDFLARE_IMAGE_MODEL=@cf/black-forest-labs/flux-1-schnell
 OWNER_NUMBER=62xxxxxxxxxxx
 ```
 
-Urutan AI bot adalah Gemini, Z.ai, Groq, OpenRouter, lalu Cloudflare Workers AI. Kalau satu layanan gagal atau kuotanya habis, bot otomatis mencoba layanan berikutnya.
+Urutan AI bot adalah Z.ai, Groq, Adaption (model utama `glm-5.3-flash`, cadangan `deepseek-v4.1-flash-1017`), OpenRouter, Cloudflare Workers AI, lalu Gemini terakhir. Kalau satu layanan gagal atau kuotanya habis, bot otomatis mencoba layanan berikutnya.
 
 Jangan mengirim API key lewat chat. File `.env` sudah masuk `.gitignore`.
 

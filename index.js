@@ -31,6 +31,14 @@ const { PDFDocument } = require('pdf-lib');
 const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
 const { AlignmentType, Document, Footer, HeadingLevel, ImageRun, Packer, PageBreak, PageNumber, Paragraph, TextRun } = require('docx');
+const { downloadMp4 } = require('./download-mp4');
+const {
+  parseWhitelistTarget,
+  isCodingAllowed,
+  addWhitelistEntry,
+  removeWhitelistEntry,
+  displayEntry,
+} = require('./coding-access');
 
 const execFileAsync = promisify(execFile);
 
@@ -70,6 +78,7 @@ try {
   botData.blockedUsers ||= [];
   botData.usage ||= {};
   botData.limits ||= {};
+  botData.codingWhitelist ||= [];
 } catch {}
 async function saveBotData() {
   await fs.writeFile(DATA_FILE, JSON.stringify(botData, null, 2));
@@ -184,6 +193,15 @@ const MENU = [
   '*21. Perlindungan bot*',
   'Bot menolak virtex, file di atas 20 MB, spam stiker/media, dan kata kasar dari orang lain.',
   'Khusus pemilik: .blokir @orang, .bukablokir @orang, .daftarblokir, dan .pemakaian.',
+  '',
+  '*22. Mode coding*',
+  'Ketik .coding lalu permintaan codingmu, atau balas pesan kode dengan .coding.',
+  'Mode ini khusus pemilik bot dan orang yang sudah diizinkan pemilik. Untuk tanya umum pakai .ai.',
+  '',
+  '*23. Unduh MP4 langsung*',
+  'Khusus pemilik bot: .downloadmp4 lalu tautan file MP4 langsung (HTTPS, maksimal 32 MB).',
+  'Contoh: .downloadmp4 https://contoh.com/video.mp4',
+  'Halaman tontonan seperti TikTok, Instagram, dan YouTube tidak bisa.',
   '',
   'Di grup, bot membalas perintah yang diawali titik atau pesan yang men-tag bot.',
   '',
@@ -417,7 +435,7 @@ async function searchImage(query) {
   throw new Error(`Gambar tentang ${cleanQuery} tidak ditemukan. Coba kata kunci lain.`);
 }
 
-async function askOpenAiCompatible({ name, url, apiKey, models, prompt, maxTokens = 8000 }) {
+async function askOpenAiCompatible({ name, url, apiKey, models, prompt, maxTokens = 8000, timeoutMs = 25000 }) {
   if (!apiKey) return null;
   let lastError;
   for (const model of models) {
@@ -434,17 +452,28 @@ async function askOpenAiCompatible({ name, url, apiKey, models, prompt, maxToken
           temperature: 0.4,
           max_tokens: maxTokens,
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(data.error?.message || data.message || `${name} menolak permintaan (${response.status}).`);
+        const error = new Error(data.error?.message || data.message || `${name} menolak permintaan (${response.status}).`);
+        error.status = response.status;
+        throw error;
       }
-      const text = String(data.choices?.[0]?.message?.content || '').trim();
+      const rawContent = data.choices?.[0]?.message?.content;
+      const joined = Array.isArray(rawContent)
+        ? rawContent.map((part) => part?.text || '').join('')
+        : String(rawContent || '');
+      // reasoning_content sengaja tidak dipakai, dan blok <think> dibuang
+      // supaya proses berpikir model tidak bocor ke jawaban WhatsApp.
+      const text = joined.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
       if (!text) throw new Error(`${name} tidak memberi jawaban.`);
       return text;
     } catch (error) {
       lastError = error;
+      // Kuota habis / key ditolak: model lain di layanan yang sama
+      // hampir pasti gagal juga, langsung lanjut ke layanan berikutnya.
+      if ([401, 403, 429].includes(error.status)) break;
     }
   }
   throw lastError || new Error(`${name} tidak memberi jawaban.`);
@@ -473,6 +502,20 @@ async function askGroq(prompt) {
     ].filter((model, index, list) => list.indexOf(model) === index),
     prompt,
     maxTokens: 4000,
+  });
+}
+
+async function askAdaption(prompt) {
+  return askOpenAiCompatible({
+    name: 'Adaption',
+    url: 'https://api.prod.adaptionlabs.ai/api/v1/chat/completions',
+    apiKey: process.env.ADAPTION_API_KEY,
+    models: [
+      process.env.ADAPTION_MODEL || 'glm-5.3-flash',
+      'deepseek-v4.1-flash-1017',
+    ].filter((model, index, list) => list.indexOf(model) === index),
+    prompt,
+    timeoutMs: 60000,
   });
 }
 
@@ -534,6 +577,7 @@ async function askFallbackAi(prompt) {
   const providers = [
     ['Z.ai', askZai],
     ['Groq', askGroq],
+    ['Adaption', askAdaption],
     ['OpenRouter', askOpenRouterWithRetry],
     ['Cloudflare Workers AI', askCloudflare],
   ];
@@ -551,7 +595,7 @@ async function askFallbackAi(prompt) {
     aiFailureCount += 1;
     if (aiFailureCount >= 3) {
       aiFailureCount = 0;
-      alertOwner('Semua AI cadangan gagal tiga kali. Cek kuota atau API key Z.ai, Groq, OpenRouter, dan Cloudflare.').catch(() => {});
+      alertOwner('Semua AI cadangan gagal tiga kali. Cek kuota atau API key Z.ai, Groq, Adaption, OpenRouter, dan Cloudflare.').catch(() => {});
     }
     throw new Error('Semua AI cadangan sedang tidak bisa dipakai. Coba lagi sebentar lagi.');
   }
@@ -601,7 +645,7 @@ async function askOpenRouterWithRetry(prompt) {
 
 async function askGemini(prompt) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (process.env.ZAI_API_KEY || process.env.GROQ_API_KEY) {
+  if (process.env.ZAI_API_KEY || process.env.GROQ_API_KEY || process.env.ADAPTION_API_KEY) {
     try {
       const fast = await askFallbackAi(prompt);
       if (fast) return fast;
@@ -1428,6 +1472,43 @@ async function start() {
         await sock.sendMessage(jid, { text: `Mode ghost ${activeHere ? 'aktif di chat ini. Bot diam untuk semua orang selain kamu.' : 'mati di chat ini. Bot membalas seperti biasa.'}` });
         continue;
       }
+      if (/^\.(whitelist|unwhitelist|daftarwhitelist)[.!]?($|\s)/.test(text)) {
+        if (!isOwner) continue;
+        const isRemove = text.startsWith('.unwhitelist');
+        const arg = rawText.replace(/^\.(?:whitelist|unwhitelist|daftarwhitelist)[.!]?\s*/i, '').trim();
+        if (!arg && !mentionedJids.length) {
+          const list = botData.codingWhitelist || [];
+          await sock.sendMessage(jid, {
+            text: list.length
+              ? `*Whitelist mode coding* (${list.length} orang)\n${list.map((entry, i) => `${i + 1}. ${displayEntry(entry)}`).join('\n')}\n\nTambah: .whitelist 08xxxxxxxxxx\nHapus: .unwhitelist 08xxxxxxxxxx`
+              : 'Whitelist mode coding masih kosong. Hanya kamu yang bisa memakai .coding.\nTambah orang: .whitelist 08xxxxxxxxxx',
+          }, { quoted: msg });
+          continue;
+        }
+        const target = parseWhitelistTarget(arg, mentionedJids.filter((item) => !botJids.has(item)));
+        if (!target) {
+          await sock.sendMessage(jid, {
+            text: 'Nomornya tidak terbaca. Pakai format 08xxxxxxxxxx, +62xxxxxxxxxx, atau tag orangnya di grup. Contoh: .whitelist 081234567890',
+          }, { quoted: msg });
+          continue;
+        }
+        const before = (botData.codingWhitelist || []).length;
+        botData.codingWhitelist = isRemove
+          ? removeWhitelistEntry(botData.codingWhitelist, target)
+          : addWhitelistEntry(botData.codingWhitelist, target);
+        await saveBotData();
+        const after = botData.codingWhitelist.length;
+        await sock.sendMessage(jid, {
+          text: isRemove
+            ? (after < before
+              ? `${displayEntry(target)} dihapus dari whitelist. Dia tidak bisa lagi memakai .coding.`
+              : `${displayEntry(target)} memang tidak ada di whitelist.`)
+            : (after > before
+              ? `${displayEntry(target)} ditambah ke whitelist. Sekarang dia bisa memakai .coding di chat pribadi maupun grup.`
+              : `${displayEntry(target)} sudah ada di whitelist.`),
+        }, { quoted: msg });
+        continue;
+      }
       const ownerControls = ['.maintenance', '.privateonly', '.grouponly', '.anticall', '.statusbot', '.restartbot', '.updatebot'];
       if (ownerControls.some((name) => command === name || text.startsWith(`${name} `))) {
         if (!isOwner) continue;
@@ -1450,6 +1531,8 @@ async function start() {
             const pull = await run('git', ['pull', '--ff-only']);
             await run('npm', ['install']);
             await run(process.execPath, ['--check', 'index.js']);
+            await run(process.execPath, ['--check', 'download-mp4.js']);
+            await run(process.execPath, ['--check', 'coding-access.js']);
             await sock.sendMessage(jid, {
               text: `Update selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`,
             });
@@ -1498,8 +1581,12 @@ async function start() {
               `AI Gemini: ${process.env.GEMINI_API_KEY ? 'terpasang' : 'belum'}`,
               `AI Z.ai: ${process.env.ZAI_API_KEY ? 'terpasang' : 'belum'}`,
               `AI Groq: ${process.env.GROQ_API_KEY ? 'terpasang' : 'belum'}`,
+              `AI Adaption: ${process.env.ADAPTION_API_KEY ? 'terpasang' : 'belum'}`,
               `AI OpenRouter: ${process.env.OPENROUTER_API_KEY ? 'terpasang' : 'belum'}`,
               `AI Cloudflare: ${process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN ? 'terpasang' : 'belum'}`,
+              `Unduh MP4: khusus pemilik (.downloadmp4)`,
+              `Mode coding: pemilik + ${(botData.codingWhitelist || []).length} whitelist`,
+
             ].join('\n'),
           });
           continue;
@@ -1557,7 +1644,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|coding)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -1594,6 +1681,31 @@ async function start() {
 
         if (command === '.ping') {
           await sock.sendMessage(jid, { text: 'pong, bot hidup.' });
+          continue;
+        }
+
+        const downloadMp4Match = rawText.trim().match(/^\.(?:downloadmp4|unduhmp4)[.!:]?(?:\s+(\S+))?/i);
+        if (downloadMp4Match) {
+          if (!isOwner) continue;
+          const mp4Url = (downloadMp4Match[1] || '').replace(/^<|>$/g, '');
+          if (!mp4Url) {
+            await sock.sendMessage(jid, {
+              text: 'Kirim tautan file MP4 langsungnya sekalian. Contoh: .downloadmp4 https://contoh.com/video.mp4\nHanya file MP4 langsung lewat HTTPS, maksimal 32 MB. Halaman tontonan tidak bisa.',
+            }, { quoted: msg });
+            continue;
+          }
+          await sock.sendMessage(jid, { text: 'Sedang mengunduh MP4-nya, tunggu sebentar...' });
+          try {
+            const { buffer, fileName, bytes } = await downloadMp4(mp4Url);
+            await sock.sendMessage(jid, {
+              document: buffer,
+              mimetype: 'video/mp4',
+              fileName,
+              caption: `Selesai, ${fileName} (${(bytes / 1024 / 1024).toFixed(1)} MB).`,
+            }, { quoted: msg });
+          } catch (error) {
+            await sock.sendMessage(jid, { text: `Gagal: ${error.message}` }, { quoted: msg });
+          }
           continue;
         }
 
@@ -2014,9 +2126,53 @@ async function start() {
           continue;
         }
 
+        if (!content?.documentMessage && /^\.coding[.!:]?(\s|$)/.test(text)) {
+          const allowed = isCodingAllowed(botData.codingWhitelist, {
+            isOwner,
+            senderNumber,
+            senderAltNumber,
+            senderJid,
+            senderAltJid,
+          });
+          if (!allowed) {
+            await sock.sendMessage(jid, {
+              text: 'Maaf, mode .coding khusus pemilik bot dan orang yang sudah diizinkan pemilik. Untuk tanya umum, pakai .ai ya.',
+            }, { quoted: msg });
+            continue;
+          }
+          const request = rawText.replace(/^\.coding[.!:]?\s*/i, '').trim();
+          const quotedCode = getRawText(quotedRaw).slice(0, 8000).trim();
+          if (!request && !quotedCode) {
+            await sock.sendMessage(jid, {
+              text: 'Tulis permintaan codingnya sekalian, atau balas pesan kode dengan .coding. Contoh: .coding buatkan fungsi PHP untuk validasi email',
+            }, { quoted: msg });
+            continue;
+          }
+          if (!isOwner && !consumeMinuteLimit(sender, 'coding', 3)) {
+            await sock.sendMessage(jid, {
+              text: 'Terlalu cepat. Limit mode coding maksimal 3 kali per menit. Tunggu sebentar ya.',
+            }, { quoted: msg });
+            continue;
+          }
+          await sock.sendMessage(jid, { text: 'Sebentar, mode coding sedang mengerjakan...' });
+          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+          const answer = await askGemini([
+            'Kamu asisten coding senior. Jawab dalam Bahasa Indonesia.',
+            'Beri kode yang bisa langsung dipakai dalam blok kode dengan nama bahasanya, lalu penjelasan singkat cara kerja dan cara menjalankannya.',
+            'Kalau ada error yang dilaporkan, tunjukkan penyebab paling mungkin dan perbaikannya, jangan mengarang isi file yang tidak diberikan.',
+            'Jangan mengaku sudah menjalankan kode. Kalau konteks kurang, sebutkan asumsi yang kamu pakai.',
+            'Jangan menjelekkan Bildan, pemilik bot ini.',
+            '',
+            quotedCode ? `Kode/pesan yang dibalas:\n${quotedCode}\n` : '',
+            `Permintaan: ${request || 'Jelaskan dan perbaiki kode di atas.'}`,
+          ].join('\n'));
+          await sendLongText(sock, jid, answer, 'jawaban-coding.txt', isOwner);
+          continue;
+        }
+
         if (!content?.documentMessage && text.startsWith('.ai ')) {
           const question = rawText.slice(4).trim();
-          await sock.sendMessage(jid, { text: 'Sebentar, Gemini sedang berpikir...' });
+          await sock.sendMessage(jid, { text: 'Sebentar, AI sedang berpikir...' });
           const answer = await askGemini(
             `Jawab dalam Bahasa Indonesia yang jelas dan ringkas. Jangan menjelekkan Bildan, pemilik bot ini. Pertanyaan: ${question}`,
           );
