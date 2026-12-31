@@ -32,6 +32,7 @@ const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
 const { AlignmentType, Document, Footer, HeadingLevel, ImageRun, Packer, PageBreak, PageNumber, Paragraph, TextRun } = require('docx');
 const { downloadMp4 } = require('./download-mp4');
+const { downloadSocialVideo } = require('./download-social');
 const {
   parseWhitelistTarget,
   isCodingAllowed,
@@ -213,10 +214,15 @@ const MENU = [
   'Permintaan proyek/aplikasi dikirim sebagai ZIP berisi file kode dan README cara menjalankan. Pertanyaan atau perbaikan kecil dijawab teks.',
   'Mode ini khusus pemilik bot dan orang yang sudah diizinkan pemilik. Untuk tanya umum pakai .ai.',
   '',
-  '*23. Unduh MP4 langsung*',
+  '*23. Unduh video dari media sosial*',
+  'Khusus pemilik bot: .dl lalu tautan video.',
+  'Support TikTok (tanpa watermark), Instagram, Facebook, YouTube, Twitter/X, dan banyak platform lain.',
+  'Contoh: .dl https://www.tiktok.com/@user/video/123',
+  'Alias: .download  .tiktok  .ig  .fb  .yt',
+  '',
+  '*24. Unduh MP4 langsung*',
   'Khusus pemilik bot: .downloadmp4 lalu tautan file MP4 langsung (HTTPS, maksimal 32 MB).',
   'Contoh: .downloadmp4 https://contoh.com/video.mp4',
-  'Halaman tontonan seperti TikTok, Instagram, dan YouTube tidak bisa.',
   '',
   'Di grup, bot membalas perintah yang diawali titik atau pesan yang men-tag bot.',
   '',
@@ -1560,6 +1566,7 @@ async function start() {
             await run('npm', ['install']);
             await run(process.execPath, ['--check', 'index.js']);
             await run(process.execPath, ['--check', 'download-mp4.js']);
+            await run(process.execPath, ['--check', 'download-social.js']);
             await run(process.execPath, ['--check', 'coding-access.js']);
             await run(process.execPath, ['--check', 'coding-project.js']);
             await sock.sendMessage(jid, {
@@ -1613,7 +1620,7 @@ async function start() {
               `AI Adaption: ${process.env.ADAPTION_API_KEY ? 'terpasang' : 'belum'}`,
               `AI OpenRouter: ${process.env.OPENROUTER_API_KEY ? 'terpasang' : 'belum'}`,
               `AI Cloudflare: ${process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN ? 'terpasang' : 'belum'}`,
-              `Unduh MP4: khusus pemilik (.downloadmp4)`,
+              `Unduh video: khusus pemilik (.dl / .downloadmp4)`,
               `Mode coding: pemilik + ${(botData.codingWhitelist || []).length} whitelist (proyek dikirim ZIP)`,
 
             ].join('\n'),
@@ -1673,7 +1680,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|coding)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|dl|download|tiktok|ig|fb|yt|coding)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -1734,6 +1741,50 @@ async function start() {
             }, { quoted: msg });
           } catch (error) {
             await sock.sendMessage(jid, { text: `Gagal: ${error.message}` }, { quoted: msg });
+          }
+          continue;
+        }
+
+        // Downloader multi-platform (TikTok, IG, FB, YT, dll) via yt-dlp
+        const socialDlMatch = rawText.trim().match(
+          /^\.(?:dl|download|tiktok|ig|fb|yt)[.!:]?(?:\s+(\S+))?/i
+        );
+        if (socialDlMatch) {
+          if (!isOwner) continue;
+          const socialUrl = (socialDlMatch[1] || '').replace(/^<|>$/g, '');
+          if (!socialUrl) {
+            await sock.sendMessage(jid, {
+              text: 'Kirim tautan videonya sekalian.\nContoh:\n.dl https://www.tiktok.com/@user/video/123\n.dl https://www.instagram.com/reel/xxxx\n\nSupport TikTok (tanpa watermark), Instagram, Facebook, YouTube, Twitter/X, dan banyak platform lain.\nAlias: .download  .tiktok  .ig  .fb  .yt',
+            }, { quoted: msg });
+            continue;
+          }
+          await sock.sendMessage(jid, {
+            text: 'Sedang mengunduh video-nya, tunggu sebentar... (bisa 10–90 detik tergantung ukuran)',
+          }, { quoted: msg });
+          try {
+            const { buffer, fileName, bytes, title, platform } = await downloadSocialVideo(socialUrl);
+            const sizeMb = (bytes / 1024 / 1024).toFixed(1);
+            const caption = `Selesai ✅\n${title}\nPlatform: ${platform}\nUkuran: ${sizeMb} MB`;
+            // Kirim sebagai video kalau masih relatif kecil, sisanya sebagai dokumen
+            if (bytes <= 16 * 1024 * 1024) {
+              await sock.sendMessage(jid, {
+                video: buffer,
+                mimetype: 'video/mp4',
+                fileName,
+                caption,
+              }, { quoted: msg });
+            } else {
+              await sock.sendMessage(jid, {
+                document: buffer,
+                mimetype: 'video/mp4',
+                fileName,
+                caption,
+              }, { quoted: msg });
+            }
+          } catch (error) {
+            await sock.sendMessage(jid, {
+              text: `Gagal mengunduh: ${error.message}`,
+            }, { quoted: msg });
           }
           continue;
         }
