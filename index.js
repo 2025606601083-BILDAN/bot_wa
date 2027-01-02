@@ -49,6 +49,17 @@ const {
   looksLikeProjectRequest,
 } = require('./coding-project');
 const {
+  isSoalYtAllowed,
+  parseSoalYtCommand,
+  parseYouTubeId,
+  fetchTranscript,
+  fetchVideoMetadata,
+  buildSoalPrompt,
+  parseQuestions,
+  soalZipName,
+  buildSoalZip,
+} = require('./soal-yt');
+const {
   normalizePhoneNumber,
   parseBlacklistNumbers,
   isMainBotMode,
@@ -350,6 +361,11 @@ const MENU = [
   '*24. Unduh MP4 langsung*',
   'Khusus pemilik bot: .downloadmp4 lalu tautan file MP4 langsung (HTTPS, maksimal 32 MB).',
   'Contoh: .downloadmp4 https://contoh.com/video.mp4',
+  '',
+  '*25. Ambil soal dari video YouTube*',
+  'Khusus pemilik bot: .soalyt lalu tautan video YouTube pembahasan soal.',
+  'Bot membaca subtitle/transkrip publik videonya (tanpa mengunduh video), menyusun soalnya, lalu mengirim ZIP kecil berisi soal.json dan soal.csv untuk diimpor ke CAT.',
+  'Contoh: .soalyt https://www.youtube.com/watch?v=xxxxxxxxxxx',
   '',
   'Di grup, bot membalas perintah yang diawali titik atau pesan yang men-tag bot.',
   '',
@@ -1500,6 +1516,7 @@ async function start() {
           await runHere(process.execPath, ['--check', 'coding-access.js']);
           await runHere(process.execPath, ['--check', 'coding-project.js']);
           await runHere(process.execPath, ['--check', 'download-mp4.js']);
+          await runHere(process.execPath, ['--check', 'soal-yt.js']);
           await restartMainBot(`Update bot nomor utama selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`);
         } catch (error) {
           await sock.sendMessage(jid, {
@@ -1890,6 +1907,7 @@ async function start() {
             await run(process.execPath, ['--check', 'download-social.js']);
             await run(process.execPath, ['--check', 'coding-access.js']);
             await run(process.execPath, ['--check', 'coding-project.js']);
+            await run(process.execPath, ['--check', 'soal-yt.js']);
             await sock.sendMessage(jid, {
               text: `Update selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`,
             });
@@ -1943,6 +1961,7 @@ async function start() {
               `AI Cloudflare: ${process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN ? 'terpasang' : 'belum'}`,
               `Unduh video: khusus pemilik (.dl / .downloadmp4)`,
               `Mode coding: pemilik + ${(botData.codingWhitelist || []).length} whitelist (proyek dikirim ZIP)`,
+              `Soal YouTube: khusus pemilik (.soalyt, hasil ZIP JSON+CSV)`,
 
             ].join('\n'),
           });
@@ -2001,7 +2020,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|dl|download|tiktok|ig|fb|yt|coding)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|soalyt|soal-yt|soalyoutube|dl|download|tiktok|ig|fb|yt|coding)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -2038,6 +2057,60 @@ async function start() {
 
         if (command === '.ping') {
           await sock.sendMessage(jid, { text: 'pong, bot hidup.' });
+          continue;
+        }
+
+
+        const soalYtCommand = parseSoalYtCommand(rawText);
+        if (soalYtCommand) {
+          if (!isSoalYtAllowed(isOwner)) continue;
+          const videoId = parseYouTubeId(soalYtCommand.url);
+          if (!videoId) {
+            await sock.sendMessage(jid, {
+              text: 'Kirim tautan video YouTube-nya sekalian. Contoh: .soalyt https://www.youtube.com/watch?v=xxxxxxxxxxx\nHanya tautan YouTube yang diterima.',
+            }, { quoted: msg });
+            continue;
+          }
+          await sock.sendMessage(jid, { text: 'Sebentar, transkrip videonya kubaca lalu soalnya kususun...' });
+          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
+          try {
+            const [metadata, transcriptData] = await Promise.all([
+              fetchVideoMetadata(videoId),
+              fetchTranscript(videoId),
+            ]);
+            const answer = await askGemini(buildSoalPrompt({
+              title: metadata.title,
+              author: metadata.author,
+              transcript: transcriptData.transcript,
+            }));
+            const questions = parseQuestions(answer);
+            if (!questions.length) {
+              await sock.sendMessage(jid, {
+                document: Buffer.from(answer, 'utf8'),
+                mimetype: 'text/markdown',
+                fileName: 'hasil-soal-yt.md',
+                caption: 'Soalnya belum berhasil disusun menjadi JSON/CSV yang valid, jadi hasil AI kukirim sebagai file teks agar tidak hilang. Coba lagi, atau kirim teks/dokumen soalnya langsung.',
+              }, { quoted: msg });
+              continue;
+            }
+            const zip = buildSoalZip({
+              videoId,
+              title: metadata.title,
+              author: metadata.author,
+              questions,
+            });
+            await sock.sendMessage(jid, {
+              document: zip,
+              mimetype: 'application/zip',
+              fileName: soalZipName(videoId),
+              caption: `Selesai. ${questions.length} soal tersusun dari transkrip${metadata.title ? ` "${metadata.title.slice(0, 120)}"` : ''}. ZIP kecil berisi soal.json dan soal.csv untuk diimpor ke CAT. Periksa kunci jawabannya dulu sebelum dipakai ya.`,
+            }, { quoted: msg });
+          } catch (error) {
+            const hint = error.code === 'NO_TRANSCRIPT'
+              ? '\nKirim teks atau dokumen soalnya langsung saja, nanti kubantu susun ke format CAT.'
+              : '';
+            await sock.sendMessage(jid, { text: `Gagal: ${error.message}${hint}` }, { quoted: msg });
+          }
           continue;
         }
 
