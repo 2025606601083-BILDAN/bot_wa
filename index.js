@@ -5,8 +5,7 @@
 // - Gambar caption .suara lalu voice note -> stiker bersuara
 // - Gabung/pecah PDF, ringkas dan rapikan dokumen dengan Gemini
 // - .menu dan .ping
-// Mode biasa memakai nomor cadangan. Mode utama (BOT_MODE=utama) hanya
-// membalas chat pribadi nomor blacklist yang diatur pemilik dari chat sendiri.
+// Jalankan dengan nomor CADANGAN: npm install && npm start, lalu scan QR.
 
 const fs = require('fs/promises');
 const fsSync = require('fs');
@@ -48,48 +47,6 @@ const {
   projectZipName,
   looksLikeProjectRequest,
 } = require('./coding-project');
-const {
-  isSoalYtAllowed,
-  parseSoalYtCommand,
-  parseYouTubeId,
-  fetchTranscript,
-  fetchVideoMetadata,
-  buildSoalPrompt,
-  parseQuestions,
-  soalZipName,
-  buildSoalZip,
-} = require('./soal-yt');
-const {
-  normalizePhoneNumber,
-  parseBlacklistNumbers,
-  isMainBotMode,
-  evaluateMainBotMessage,
-  maskPhoneNumber,
-} = require('./main-bot-access');
-
-function loadSharedEnvForMainBot() {
-  if (!isMainBotMode(process.env)) return;
-  const sharedEnvFile = process.env.SHARED_ENV_FILE
-    ? path.resolve(process.env.SHARED_ENV_FILE)
-    : path.join(__dirname, '..', 'bot_wa', '.env');
-  let content;
-  try {
-    content = fsSync.readFileSync(sharedEnvFile, 'utf8');
-  } catch {
-    return;
-  }
-  for (const line of content.split(/\r?\n/)) {
-    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
-    if (!match || process.env[match[1]] !== undefined) continue;
-    let value = match[2].trim();
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-    process.env[match[1]] = value;
-  }
-}
-loadSharedEnvForMainBot();
-const MAIN_BOT_MODE = isMainBotMode(process.env);
 
 const execFileAsync = promisify(execFile);
 
@@ -97,7 +54,6 @@ const MAX_VIDEO_SECONDS = 10;
 const MAX_STICKER_BYTES = 950 * 1024;
 const MAX_SOUND_BYTES = 950 * 1024;
 
-const mainGreetingLastAt = new Map();
 const pendingSoundImages = new Map();
 const pendingPdfMerges = new Map();
 const lastGreetingMenus = new Map();
@@ -116,8 +72,6 @@ const spamState = new Map();
 const mediaSpamState = new Map();
 const minuteLimitState = new Map();
 let activeSock = null;
-let birthdayTimer = null;
-let healthTimer = null;
 let aiFailureCount = 0;
 let lastOwnerAlertAt = 0;
 const antiDeleteChats = new Set();
@@ -125,105 +79,24 @@ const messageCache = new Map();
 const startedAt = Date.now();
 let geminiBlockedUntil = 0;
 const DATA_FILE = path.join(__dirname, 'data.json');
-function isPlainObject(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function normalizeBotData(value) {
-  const data = isPlainObject(value) ? { ...value } : {};
-  const birthdays = {};
-  if (isPlainObject(data.birthdays)) {
-    for (const [chatId, list] of Object.entries(data.birthdays)) {
-      if (!Array.isArray(list)) continue;
-      birthdays[chatId] = list.filter((item) => isPlainObject(item)
-        && typeof item.name === 'string'
-        && Number.isFinite(Number(item.day))
-        && Number.isFinite(Number(item.month)))
-        .map((item) => ({ ...item, day: Number(item.day), month: Number(item.month) }));
-    }
-  }
-  const usage = {};
-  if (isPlainObject(data.usage)) {
-    for (const [user, entry] of Object.entries(data.usage)) {
-      if (!isPlainObject(entry)) continue;
-      const features = {};
-      if (isPlainObject(entry.features)) {
-        for (const [feature, count] of Object.entries(entry.features)) {
-          if (Number.isFinite(Number(count))) features[feature] = Number(count);
-        }
-      }
-      usage[user] = { ...entry, total: Number.isFinite(Number(entry.total)) ? Number(entry.total) : 0, features };
-    }
-  }
-  data.birthdays = birthdays;
-  data.blockedUsers = Array.isArray(data.blockedUsers)
-    ? [...new Set(data.blockedUsers.filter((item) => typeof item === 'string' && item))]
-    : [];
-  data.usage = usage;
-  data.limits = isPlainObject(data.limits) ? data.limits : {};
-  data.codingWhitelist = Array.isArray(data.codingWhitelist)
-    ? [...new Set(data.codingWhitelist.filter((item) => typeof item === 'string' && item))]
-    : [];
-  data.mainBotEnabled = data.mainBotEnabled !== false;
-  data.mainBotBlacklist = parseBlacklistNumbers(data.mainBotBlacklist);
-  data.mainBotBlacklistSeeded = data.mainBotBlacklistSeeded === true;
-  if (MAIN_BOT_MODE && !data.mainBotBlacklistSeeded) {
-    data.mainBotBlacklist = parseBlacklistNumbers(
-      process.env.BOT_BLACKLIST_NUMBERS || process.env.BOT_ALLOWED_NUMBERS,
-    );
-    data.mainBotBlacklistSeeded = true;
-  }
-  if (typeof data.lastBirthdayGreeting !== 'string') delete data.lastBirthdayGreeting;
-  return data;
-}
-
-let botData = normalizeBotData(null);
+let botData = { birthdays: {}, blockedUsers: [], usage: {}, limits: {} };
 try {
-  botData = normalizeBotData(JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8')));
+  botData = JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8'));
+  botData.birthdays ||= {};
+  botData.blockedUsers ||= [];
+  botData.usage ||= {};
+  botData.limits ||= {};
+  botData.codingWhitelist ||= [];
 } catch {}
-if (MAIN_BOT_MODE) {
-  const pidFile = path.join(__dirname, 'bot-utama.pid');
-  try {
-    const oldPid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
-    if (oldPid && oldPid !== process.pid) {
-      process.kill(oldPid, 0);
-      if (Number(process.env.BOT_RESTART_FROM_PID) === oldPid) {
-        const deadline = Date.now() + 5000;
-        while (Date.now() < deadline) {
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-          try {
-            process.kill(oldPid, 0);
-          } catch {
-            break;
-          }
-        }
-        process.kill(oldPid, 0);
-      }
-      console.error(`Bot nomor utama sudah jalan dengan PID ${oldPid}. Proses kedua dihentikan.`);
-      process.exit(1);
-    }
-  } catch (error) {
-    if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') throw error;
-  }
-  fsSync.writeFileSync(pidFile, `${process.pid}\n`);
-  process.on('exit', () => {
-    try {
-      if (Number(fsSync.readFileSync(pidFile, 'utf8').trim()) === process.pid) {
-        fsSync.unlinkSync(pidFile);
-      }
-    } catch {}
-  });
-}
 let saveBotDataQueue = Promise.resolve();
 function saveBotData() {
   const snapshot = JSON.stringify(botData, null, 2);
-  const run = saveBotDataQueue.catch(() => {}).then(async () => {
+  saveBotDataQueue = saveBotDataQueue.then(async () => {
     const tempFile = `${DATA_FILE}.tmp`;
     await fs.writeFile(tempFile, snapshot);
     await fs.rename(tempFile, DATA_FILE);
   });
-  saveBotDataQueue = run;
-  return run;
+  return saveBotDataQueue;
 }
 function pollText(poll) {
   const counts = poll.options.map(() => 0);
@@ -239,31 +112,20 @@ function pollText(poll) {
   ].join('\n');
 }
 
-const HEAVY_TASK_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
 async function acquireHeavyTask() {
   if (activeHeavyTasks < MAX_HEAVY_TASKS) {
     activeHeavyTasks += 1;
     return 0;
   }
   const position = heavyTaskWaiters.length + 1;
-  await new Promise((resolve, reject) => {
-    const waiter = { resolve, timer: null };
-    waiter.timer = setTimeout(() => {
-      const index = heavyTaskWaiters.indexOf(waiter);
-      if (index >= 0) heavyTaskWaiters.splice(index, 1);
-      reject(new Error('Antrean bot terlalu lama. Coba lagi sebentar lagi ya.'));
-    }, HEAVY_TASK_WAIT_TIMEOUT_MS);
-    waiter.timer.unref?.();
-    heavyTaskWaiters.push(waiter);
-  });
+  await new Promise((resolve) => heavyTaskWaiters.push(resolve));
   return position;
 }
 
 function releaseHeavyTask() {
   const next = heavyTaskWaiters.shift();
   if (next) {
-    clearTimeout(next.timer);
-    next.resolve();
+    next();
   } else {
     activeHeavyTasks = Math.max(0, activeHeavyTasks - 1);
   }
@@ -361,11 +223,6 @@ const MENU = [
   '*24. Unduh MP4 langsung*',
   'Khusus pemilik bot: .downloadmp4 lalu tautan file MP4 langsung (HTTPS, maksimal 32 MB).',
   'Contoh: .downloadmp4 https://contoh.com/video.mp4',
-  '',
-  '*25. Ambil soal dari video YouTube*',
-  'Khusus pemilik bot: .soalyt lalu tautan video YouTube pembahasan soal.',
-  'Bot membaca subtitle/transkrip publik videonya (tanpa mengunduh video), menyusun soalnya, lalu mengirim ZIP kecil berisi soal.json dan soal.csv untuk diimpor ke CAT.',
-  'Contoh: .soalyt https://www.youtube.com/watch?v=xxxxxxxxxxx',
   '',
   'Di grup, bot membalas perintah yang diawali titik atau pesan yang men-tag bot.',
   '',
@@ -785,26 +642,18 @@ async function askOpenRouter(prompt) {
       temperature: 0.4,
       max_tokens: 8000,
     }),
-    signal: AbortSignal.timeout(60000),
+    signal: AbortSignal.timeout(120000),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = data.error?.message || `OpenRouter menolak permintaan (${response.status}).`;
-    const error = new Error(message);
-    error.status = response.status;
-    throw error;
+    throw new Error(message);
   }
   const text = String(data.choices?.[0]?.message?.content || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (data.choices?.[0]?.finish_reason === 'length') throw new Error('OpenRouter memberi jawaban terpotong.');
   if (!text) throw new Error('AI tidak memberi jawaban. Coba lagi sebentar lagi.');
   return text;
-}
-
-function isTransientAiError(error) {
-  const status = Number(error?.status || 0);
-  if (!status) return true;
-  return [408, 409, 425, 429, 500, 502, 503, 504].includes(status);
 }
 
 async function askOpenRouterWithRetry(prompt) {
@@ -814,8 +663,7 @@ async function askOpenRouterWithRetry(prompt) {
       return await askOpenRouter(prompt);
     } catch (error) {
       lastError = error;
-      if (!isTransientAiError(error)) break;
-      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, attempt * 3000));
     }
   }
   throw lastError;
@@ -1311,7 +1159,7 @@ async function downloadBuffer(sock, msg) {
 }
 
 async function start() {
-  const { state, saveCreds } = await useMultiFileAuthState(path.join(__dirname, 'auth_info'));
+  const { state, saveCreds } = await useMultiFileAuthState('auth_info');
   let version;
   try {
     ({ version } = await fetchLatestWaWebVersion());
@@ -1322,7 +1170,7 @@ async function start() {
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    browser: [MAIN_BOT_MODE ? 'BotBildanUtama' : 'BotBildan', 'Chrome', '1.0'],
+    browser: ['BotBildan', 'Chrome', '1.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
     connectTimeoutMs: 60000,
@@ -1341,9 +1189,7 @@ async function start() {
     }
   });
 
-  if (birthdayTimer) clearInterval(birthdayTimer);
-  birthdayTimer = setInterval(async () => {
-    if (MAIN_BOT_MODE) return;
+  const birthdayTimer = setInterval(async () => {
     const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
     if (now.getHours() !== 7 || now.getMinutes() !== 0) return;
     const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
@@ -1361,8 +1207,7 @@ async function start() {
   }, 60000);
   birthdayTimer.unref?.();
 
-  if (healthTimer) clearInterval(healthTimer);
-  healthTimer = setInterval(async () => {
+  const healthTimer = setInterval(async () => {
     const memoryMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
     if (memoryMb > 1500) {
       await alertOwner(`RAM proses bot sudah ${memoryMb} MB. Server mungkin perlu direstart.`);
@@ -1383,31 +1228,26 @@ async function start() {
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
-      const phoneNumber = normalizePhoneNumber(MAIN_BOT_MODE
-        ? (process.env.MAIN_PHONE_NUMBER || process.env.OWNER_NUMBER)
-        : process.env.PHONE_NUMBER);
+      const phoneNumber = String(process.env.PHONE_NUMBER || '').replace(/\D/g, '');
       if (phoneNumber && !sock.authState.creds.registered && !pairingRequested) {
         pairingRequested = true;
         try {
           const code = await sock.requestPairingCode(phoneNumber);
           console.log(`\nKode pairing bot: ${code}`);
-          console.log(`Di WhatsApp nomor ${MAIN_BOT_MODE ? 'utama' : 'cadangan'}: Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon, lalu masukkan kode itu.\n`);
+          console.log('Di WhatsApp nomor cadangan: Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon, lalu masukkan kode itu.\n');
         } catch (error) {
           pairingRequested = false;
           console.error('Gagal meminta kode pairing:', error.message);
         }
       } else if (!phoneNumber) {
-        console.log(`\nScan QR ini dari HP nomor ${MAIN_BOT_MODE ? 'utama' : 'cadangan'}: WhatsApp > Perangkat tertaut > Tautkan perangkat\n`);
+        console.log('\nScan QR ini dari HP nomor cadangan: WhatsApp > Perangkat tertaut > Tautkan perangkat\n');
         qrcode.generate(qr, { small: true });
       }
     }
     if (connection === 'open') {
-      refreshMainBlacklistLidMappings().catch(() => {});
       if (wasDisconnected) alertOwner('Bot sempat putus sambungan dan sekarang sudah tersambung lagi.').catch(() => {});
       wasDisconnected = false;
-      console.log(MAIN_BOT_MODE
-        ? `Bot nomor utama tersambung. Mode bot ${botData.mainBotEnabled ? 'aktif' : 'mati'}, blacklist ${botData.mainBotBlacklist.length} nomor. Atur dari chat ke nomor sendiri dengan .botutama status atau .blacklist.`
-        : 'Bot tersambung. Tes dari nomor utamamu: kirim .menu, gambar, atau video ke nomor cadangan.');
+      console.log('Bot tersambung. Tes dari nomor utamamu: kirim .menu, gambar, atau video ke nomor cadangan.');
     }
     if (connection === 'close') {
       wasDisconnected = true;
@@ -1432,7 +1272,6 @@ async function start() {
   });
 
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
-    if (MAIN_BOT_MODE) return;
     if (!['add', 'remove'].includes(action) || ghostMode || ghostChats.has(id) || privateOnlyMode || maintenanceMode) return;
     const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
     const people = [...new Set((participants || [])
@@ -1448,136 +1287,9 @@ async function start() {
     }).catch((error) => console.error('Gagal mengirim sambutan/perpisahan:', error.message));
   });
 
-  async function refreshMainBlacklistLidMappings() {
-    if (!MAIN_BOT_MODE) return;
-    for (const number of botData.mainBotBlacklist) {
-      await sock.signalRepository?.lidMapping?.getLIDForPN(`${number}@s.whatsapp.net`).catch(() => null);
-    }
-  }
-
-  async function handleMainBotControl(jid, rawText, text, command) {
-    const blacklistText = () => botData.mainBotBlacklist.length
-      ? botData.mainBotBlacklist.map((number, index) => `${index + 1}. ${maskPhoneNumber(number)}`).join('\n')
-      : 'Blacklist kosong. Bot tidak membalas siapa pun.';
-    const statusText = () => [
-      '*Bot nomor utama*',
-      `Mode bot: ${botData.mainBotEnabled ? 'aktif' : 'mati'}`,
-      'Balasan: sapaan otomatis saja, tanpa fitur',
-      `Blacklist: ${botData.mainBotBlacklist.length} nomor`,
-      blacklistText(),
-      '',
-      'Perintah dari chat ke nomor sendiri:',
-      '.botutama on',
-      '.botutama off',
-      '.botutama status',
-      '.blacklist tambah 08xxxxxxxxxx',
-      '.blacklist hapus 08xxxxxxxxxx',
-      '.blacklist',
-      '.botutama restart',
-      '.botutama update',
-    ].join('\n');
-    const restartMainBot = async (message) => {
-      await sock.sendMessage(jid, { text: message });
-      const child = spawn(process.execPath, ['--env-file-if-exists=.env', path.join(__dirname, 'index.js')], {
-        cwd: __dirname,
-        env: { ...process.env, BOT_RESTART_FROM_PID: String(process.pid) },
-        detached: true,
-        stdio: 'ignore',
-      });
-      child.unref();
-      setTimeout(() => process.exit(0), 1000);
-    };
-
-    if (command === '.botutama') {
-      const action = text.split(/\s+/)[1] || 'status';
-      if (['on', 'aktif', 'hidup'].includes(action)) {
-        botData.mainBotEnabled = true;
-        await saveBotData();
-        await sock.sendMessage(jid, { text: `Mode bot nomor utama aktif. Bot hanya membalas ${botData.mainBotBlacklist.length} nomor blacklist di chat pribadi.` });
-      } else if (['off', 'mati', 'nonaktif'].includes(action)) {
-        botData.mainBotEnabled = false;
-        await saveBotData();
-        await sock.sendMessage(jid, { text: 'Mode bot nomor utama mati. Bot tidak membalas siapa pun sampai kamu ketik .botutama on dari chat ini.' });
-      } else if (action === 'restart') {
-        await restartMainBot('Bot nomor utama memulai ulang. Tunggu sebentar lalu ketik .botutama status.');
-      } else if (action === 'update') {
-        await sock.sendMessage(jid, { text: 'Bot nomor utama sedang mengambil update dari GitHub. Tunggu sebentar...' });
-        try {
-          const runHere = (command, args) => execFileAsync(command, args, {
-            cwd: __dirname,
-            maxBuffer: 10 * 1024 * 1024,
-            timeout: 120000,
-          });
-          await runHere('git', ['checkout', '--', 'package.json', 'package-lock.json']).catch(() => {});
-          const pull = await runHere('git', ['pull', '--ff-only']);
-          await runHere('npm', ['install']);
-          await runHere(process.execPath, ['--check', 'index.js']);
-          await runHere(process.execPath, ['--check', 'main-bot-access.js']);
-          await runHere(process.execPath, ['--check', 'coding-access.js']);
-          await runHere(process.execPath, ['--check', 'coding-project.js']);
-          await runHere(process.execPath, ['--check', 'download-mp4.js']);
-          await runHere(process.execPath, ['--check', 'soal-yt.js']);
-          await restartMainBot(`Update bot nomor utama selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`);
-        } catch (error) {
-          await sock.sendMessage(jid, {
-            text: `Update bot nomor utama gagal, bot lama tetap berjalan. ${String(error.stderr || error.message || '').slice(-700)}`,
-          });
-        }
-      } else {
-        await sock.sendMessage(jid, { text: statusText() });
-      }
-      return true;
-    }
-
-    if (['.blacklist', '.unblacklist', '.daftarblacklist'].includes(command)) {
-      const parts = rawText.trim().split(/\s+/);
-      let action = command === '.unblacklist' ? 'hapus' : 'daftar';
-      let numberText = parts.slice(1).join(' ');
-      if (['tambah', 'add', 'masukkan'].includes(String(parts[1] || '').toLowerCase())) {
-        action = 'tambah';
-        numberText = parts.slice(2).join(' ');
-      } else if (['hapus', 'remove', 'keluarkan'].includes(String(parts[1] || '').toLowerCase())) {
-        action = 'hapus';
-        numberText = parts.slice(2).join(' ');
-      } else if (numberText && command === '.blacklist') {
-        action = 'tambah';
-      }
-      if (action === 'daftar') {
-        await sock.sendMessage(jid, { text: `*Blacklist bot nomor utama* (${botData.mainBotBlacklist.length} nomor)\n${blacklistText()}\n\nTambah: .blacklist tambah 08xxxxxxxxxx\nHapus: .blacklist hapus 08xxxxxxxxxx` });
-        return true;
-      }
-      const numbers = parseBlacklistNumbers(numberText.split(/[,;]/).map((item) => item.replace(/\D/g, '')));
-      if (!numbers.length) {
-        await sock.sendMessage(jid, { text: `Nomornya tidak terbaca. Contoh: .blacklist ${action} 081234567890` });
-        return true;
-      }
-      const before = new Set(botData.mainBotBlacklist);
-      if (action === 'tambah') {
-        botData.mainBotBlacklist = parseBlacklistNumbers([...botData.mainBotBlacklist, ...numbers]);
-      } else {
-        botData.mainBotBlacklist = botData.mainBotBlacklist.filter((number) => !numbers.includes(number));
-      }
-      botData.mainBotBlacklistSeeded = true;
-      await saveBotData();
-      refreshMainBlacklistLidMappings().catch(() => {});
-      const changed = numbers.filter((number) => action === 'tambah' ? !before.has(number) : before.has(number));
-      await sock.sendMessage(jid, {
-        text: changed.length
-          ? `${changed.map(maskPhoneNumber).join(', ')} ${action === 'tambah' ? 'ditambah ke' : 'dihapus dari'} blacklist. Sekarang blacklist berisi ${botData.mainBotBlacklist.length} nomor.`
-          : action === 'tambah'
-            ? 'Nomor itu sudah ada di blacklist.'
-            : 'Nomor itu memang tidak ada di blacklist.',
-      });
-      return true;
-    }
-    return false;
-  }
-
   sock.ev.on('messages.upsert', async ({ messages }) => {
     for (const msg of messages) {
-     let suppressErrorReply = false;
-     try {
-      if (!msg.message) continue;
+      if (!msg.message || msg.key.fromMe) continue;
 
       const jid = msg.key.remoteJid;
       if (!jid || jid === 'status@broadcast') continue;
@@ -1588,65 +1300,16 @@ async function start() {
       const content = normalizeMessageContent(msg.message);
       const rawText = getRawText(content)
         .replace(/^\.+\s*(?=[a-zA-Z])/, '.')
-        .replace(/^\.\s+(?=[a-zA-Z])/, '.')
-        .replace(/^\.(?!dl\b|download\b|tiktok\b|ig\b|fb\b|yt\b)([a-zA-Z]+):\s*(?=$|\d|@|[a-zA-Z])/, '.$1 ')
-        .trim();
+        .replace(/^\.\s+(?=[a-zA-Z])/, '.');
       const text = rawText.toLowerCase();
-      const command = (text.split(/\s+/)[0] || '').replace(/[.!:]+$/, '');
+      const command = text.replace(/[.!]+$/, '');
       const hasPendingSound = pendingSoundImages.has(stateKey);
-      const ownerNumber = normalizePhoneNumber(process.env.OWNER_NUMBER);
-      const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
-      let resolvedSenderJid = '';
-      if (MAIN_BOT_MODE) {
-        if (String(sender).endsWith('@lid') && !msg.key.participantAlt && !msg.key.remoteJidAlt) {
-          resolvedSenderJid = await sock.signalRepository?.lidMapping?.getPNForLID(sender).catch(() => '') || '';
-        }
-        const mainGate = evaluateMainBotMessage({
-          env: process.env,
-          enabled: botData.mainBotEnabled,
-          fromMe: Boolean(msg.key.fromMe),
-          remoteJid: jid,
-          participant: msg.key.participant,
-          participantAlt: msg.key.participantAlt,
-          remoteJidAlt: msg.key.remoteJidAlt,
-          resolvedSenderJid,
-          blacklistNumbers: botData.mainBotBlacklist,
-          ownerNumber,
-          selfJids: [...botJids],
-        });
-        if (mainGate.action === 'ignore') {
-          suppressErrorReply = true;
-          continue;
-        }
-        if (mainGate.action === 'control') {
-          await handleMainBotControl(jid, rawText, text, command);
-          continue;
-        }
-        const isGreetingMessage = Boolean(
-          content
-          && !content.protocolMessage
-          && !content.reactionMessage
-          && !content.pollUpdateMessage
-          && !content.senderKeyDistributionMessage,
-        );
-        if (!isGreetingMessage) continue;
-        const greetingKey = mainGate.senderNumber || jid;
-        const now = Date.now();
-        if (now - (mainGreetingLastAt.get(greetingKey) || 0) < 3000) continue;
-        mainGreetingLastAt.set(greetingKey, now);
-        await new Promise((resolve) => setTimeout(resolve, 2000 + Math.floor(Math.random() * 2000)));
-        if (botData.mainBotEnabled && botData.mainBotBlacklist.includes(mainGate.senderNumber)) {
-          await sock.sendMessage(jid, {
-            text: 'Halo, selamat datang. Ada yang bisa dibantu?',
-          });
-        }
-        continue;
-      }
-      if (msg.key.fromMe) continue;
+      const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
       const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
-      const senderAltNumber = String(msg.key.participantAlt || msg.key.remoteJidAlt || resolvedSenderJid || '').split('@')[0].replace(/\D/g, '');
-      const isOwner = Boolean(!MAIN_BOT_MODE && ownerNumber && (senderNumber === ownerNumber || senderAltNumber === ownerNumber));
+      const senderAltNumber = String(msg.key.participantAlt || msg.key.remoteJidAlt || '').split('@')[0].replace(/\D/g, '');
+      const isOwner = Boolean(ownerNumber && (senderNumber === ownerNumber || senderAltNumber === ownerNumber));
       const mentionedJids = getMentionedJids(content);
+      const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
       const isBotMentioned = isGroup && mentionedJids.some((mentionedJid) => botJids.has(mentionedJid));
       const messageContext = getMessageContext(content);
       const quotedParticipant = normalizeJid(messageContext?.participant);
@@ -1902,12 +1565,10 @@ async function start() {
             const pull = await run('git', ['pull', '--ff-only']);
             await run('npm', ['install']);
             await run(process.execPath, ['--check', 'index.js']);
-            await run(process.execPath, ['--check', 'main-bot-access.js']);
             await run(process.execPath, ['--check', 'download-mp4.js']);
             await run(process.execPath, ['--check', 'download-social.js']);
             await run(process.execPath, ['--check', 'coding-access.js']);
             await run(process.execPath, ['--check', 'coding-project.js']);
-            await run(process.execPath, ['--check', 'soal-yt.js']);
             await sock.sendMessage(jid, {
               text: `Update selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`,
             });
@@ -1961,7 +1622,6 @@ async function start() {
               `AI Cloudflare: ${process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN ? 'terpasang' : 'belum'}`,
               `Unduh video: khusus pemilik (.dl / .downloadmp4)`,
               `Mode coding: pemilik + ${(botData.codingWhitelist || []).length} whitelist (proyek dikirim ZIP)`,
-              `Soal YouTube: khusus pemilik (.soalyt, hasil ZIP JSON+CSV)`,
 
             ].join('\n'),
           });
@@ -2020,7 +1680,7 @@ async function start() {
         || content?.videoMessage
         || content?.audioMessage
         || content?.documentMessage
-        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|soalyt|soal-yt|soalyoutube|dl|download|tiktok|ig|fb|yt|coding)\b/.test(text),
+        || /^\.(ai|bot|makalah|rapikan|selesai|tts|bacakan|qr|gambar|generate|img|stiker|stikersuara|kompres|ringkas|suara|downloadmp4|unduhmp4|dl|download|tiktok|ig|fb|yt|coding)\b/.test(text),
       );
       if (isHeavyTask) {
         const queuePosition = await acquireHeavyTask();
@@ -2057,60 +1717,6 @@ async function start() {
 
         if (command === '.ping') {
           await sock.sendMessage(jid, { text: 'pong, bot hidup.' });
-          continue;
-        }
-
-
-        const soalYtCommand = parseSoalYtCommand(rawText);
-        if (soalYtCommand) {
-          if (!isSoalYtAllowed(isOwner)) continue;
-          const videoId = parseYouTubeId(soalYtCommand.url);
-          if (!videoId) {
-            await sock.sendMessage(jid, {
-              text: 'Kirim tautan video YouTube-nya sekalian. Contoh: .soalyt https://www.youtube.com/watch?v=xxxxxxxxxxx\nHanya tautan YouTube yang diterima.',
-            }, { quoted: msg });
-            continue;
-          }
-          await sock.sendMessage(jid, { text: 'Sebentar, transkrip videonya kubaca lalu soalnya kususun...' });
-          await sock.sendPresenceUpdate('composing', jid).catch(() => {});
-          try {
-            const [metadata, transcriptData] = await Promise.all([
-              fetchVideoMetadata(videoId),
-              fetchTranscript(videoId),
-            ]);
-            const answer = await askGemini(buildSoalPrompt({
-              title: metadata.title,
-              author: metadata.author,
-              transcript: transcriptData.transcript,
-            }));
-            const questions = parseQuestions(answer);
-            if (!questions.length) {
-              await sock.sendMessage(jid, {
-                document: Buffer.from(answer, 'utf8'),
-                mimetype: 'text/markdown',
-                fileName: 'hasil-soal-yt.md',
-                caption: 'Soalnya belum berhasil disusun menjadi JSON/CSV yang valid, jadi hasil AI kukirim sebagai file teks agar tidak hilang. Coba lagi, atau kirim teks/dokumen soalnya langsung.',
-              }, { quoted: msg });
-              continue;
-            }
-            const zip = buildSoalZip({
-              videoId,
-              title: metadata.title,
-              author: metadata.author,
-              questions,
-            });
-            await sock.sendMessage(jid, {
-              document: zip,
-              mimetype: 'application/zip',
-              fileName: soalZipName(videoId),
-              caption: `Selesai. ${questions.length} soal tersusun dari transkrip${metadata.title ? ` "${metadata.title.slice(0, 120)}"` : ''}. ZIP kecil berisi soal.json dan soal.csv untuk diimpor ke CAT. Periksa kunci jawabannya dulu sebelum dipakai ya.`,
-            }, { quoted: msg });
-          } catch (error) {
-            const hint = error.code === 'NO_TRANSCRIPT'
-              ? '\nKirim teks atau dokumen soalnya langsung saja, nanti kubantu susun ke format CAT.'
-              : '';
-            await sock.sendMessage(jid, { text: `Gagal: ${error.message}${hint}` }, { quoted: msg });
-          }
           continue;
         }
 
@@ -2915,19 +2521,6 @@ async function start() {
       } finally {
         if (isHeavyTask) releaseHeavyTask();
       }
-     } catch (error) {
-      console.error('Gagal memproses pesan:', error);
-      const errorJid = msg.key?.remoteJid;
-      let errorText = '';
-      try {
-        errorText = getRawText(normalizeMessageContent(msg.message)).trim();
-      } catch {}
-      if (!suppressErrorReply && errorJid && errorJid !== 'status@broadcast' && errorText.startsWith('.')) {
-        await sock.sendMessage(errorJid, {
-          text: 'Maaf, perintah itu gagal diproses. Coba lagi sebentar lagi ya.',
-        }, { quoted: msg }).catch(() => {});
-      }
-     }
     }
   });
 }

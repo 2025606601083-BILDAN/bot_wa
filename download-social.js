@@ -1,19 +1,11 @@
 'use strict';
 
 /**
- * Unduh video dari banyak platform (TikTok, Instagram, Facebook, YouTube,
- * Twitter/X, dan situs lain yang didukung yt-dlp) untuk Bot WhatsApp Bildan.
+ * Unduh video dari banyak platform memakai yt-dlp.
+ * Support: TikTok (no watermark), Instagram, Facebook, YouTube, Twitter/X, dll.
  *
- * Syarat server: yt-dlp harus terpasang dan bisa dipanggil dari PATH.
+ * Wajib pasang di server:
  *   pip install -U yt-dlp
- *   atau unduh binary resmi dari https://github.com/yt-dlp/yt-dlp
- *
- * Batasan:
- * - Hanya HTTPS
- * - Maksimal ~55 MB (aman untuk WhatsApp)
- * - Timeout 3 menit
- * - Prefer format MP4
- * - TikTok: coba versi tanpa watermark bila tersedia
  */
 
 const fs = require('fs/promises');
@@ -29,8 +21,7 @@ const TIMEOUT_MS = 180000; // 3 menit
 const YT_DLP_BIN = process.env.YT_DLP_PATH || 'yt-dlp';
 
 function isProbablyUrl(input) {
-  const s = String(input || '').trim();
-  return /^https?:\/\//i.test(s);
+  return /^https?:\/\//i.test(String(input || '').trim());
 }
 
 function cleanUrl(input) {
@@ -46,27 +37,24 @@ function safeBaseName(title, fallback = 'video') {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60);
-  if (!name) name = fallback;
-  return name;
+  return name || fallback;
 }
 
 async function ensureYtDlp() {
   try {
     await execFileAsync(YT_DLP_BIN, ['--version'], { timeout: 10000 });
-  } catch (err) {
+  } catch {
     throw new Error(
-      'yt-dlp belum terpasang di server. Pasang dulu dengan: pip install -U yt-dlp  (atau unduh binary resmi).'
+      'yt-dlp belum terpasang di server. Pasang dulu dengan perintah:\npip install -U yt-dlp'
     );
   }
 }
 
 /**
- * Unduh video dari tautan media sosial / platform lain.
  * @param {string} inputUrl
- * @param {object} [options]
  * @returns {Promise<{ buffer: Buffer, fileName: string, bytes: number, title: string, platform: string }>}
  */
-async function downloadSocialVideo(inputUrl, options = {}) {
+async function downloadSocialVideo(inputUrl) {
   const url = cleanUrl(inputUrl);
   if (!isProbablyUrl(url)) {
     throw new Error('Tautan tidak valid. Kirim URL lengkap yang diawali https://');
@@ -80,7 +68,6 @@ async function downloadSocialVideo(inputUrl, options = {}) {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'botwa-dl-'));
   const outTemplate = path.join(tmpDir, 'out.%(ext)s');
 
-  // Prefer MP4, batasi ukuran, dan untuk TikTok coba no-watermark bila tersedia.
   const args = [
     '--no-playlist',
     '--no-warnings',
@@ -110,16 +97,16 @@ async function downloadSocialVideo(inputUrl, options = {}) {
 
     const msg = String(error.stderr || error.message || '').toLowerCase();
     if (error.killed || /timeout|timed out/i.test(msg)) {
-      throw new Error('Unduhan terlalu lama (lebih dari 3 menit). Coba video yang lebih pendek atau kualitas lebih rendah.');
+      throw new Error('Unduhan terlalu lama (lebih dari 3 menit). Coba video yang lebih pendek.');
     }
     if (/unsupported url|no video|unable to extract|http error 4\d\d/i.test(msg)) {
-      throw new Error('Platform atau tautan ini belum didukung / video tidak ditemukan. Coba tautan lain.');
+      throw new Error('Platform atau tautan ini belum didukung / video tidak ditemukan.');
     }
     if (/max-filesize|file is larger/i.test(msg)) {
-      throw new Error(`Video terlalu besar (batas ${Math.round(MAX_BYTES / 1024 / 1024)} MB). Coba kualitas lebih rendah atau potong videonya.`);
+      throw new Error(`Video terlalu besar (batas ${Math.round(MAX_BYTES / 1024 / 1024)} MB).`);
     }
-    if (/private|login|sign in|age|restricted/i.test(msg)) {
-      throw new Error('Video bersifat privat, butuh login, atau dibatasi usia. Bot tidak bisa mengunduhnya.');
+    if (/private|login|sign in|age|restricted|cookies/i.test(msg)) {
+      throw new Error('Video privat, butuh login, atau dibatasi usia. Bot tidak bisa mengunduhnya.');
     }
     throw new Error('Gagal mengunduh video. Pastikan tautannya valid dan publik.');
   }
@@ -128,18 +115,18 @@ async function downloadSocialVideo(inputUrl, options = {}) {
   const videoFile = files.find((f) => /\.(mp4|mkv|webm|mov)$/i.test(f));
   if (!videoFile) {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error('Unduhan selesai tapi file video tidak ditemukan. Coba lagi atau ganti tautan.');
+    throw new Error('Unduhan selesai tapi file video tidak ditemukan.');
   }
 
   const fullPath = path.join(tmpDir, videoFile);
   const stat = await fs.stat(fullPath);
   if (stat.size > MAX_BYTES) {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error(`File hasil unduhan terlalu besar (${(stat.size / 1024 / 1024).toFixed(1)} MB). Batas ${Math.round(MAX_BYTES / 1024 / 1024)} MB.`);
+    throw new Error(`File terlalu besar (${(stat.size / 1024 / 1024).toFixed(1)} MB).`);
   }
   if (stat.size < 10 * 1024) {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    throw new Error('File yang diunduh terlalu kecil / rusak. Coba tautan lain.');
+    throw new Error('File yang diunduh terlalu kecil / rusak.');
   }
 
   const buffer = await fs.readFile(fullPath);
@@ -154,7 +141,6 @@ async function downloadSocialVideo(inputUrl, options = {}) {
   }
 
   const fileName = `${safeBaseName(title)}.mp4`;
-
   await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 
   return {
