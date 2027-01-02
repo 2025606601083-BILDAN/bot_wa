@@ -1566,6 +1566,7 @@ async function start() {
             await run('npm', ['install']);
             await run(process.execPath, ['--check', 'index.js']);
             await run(process.execPath, ['--check', 'download-mp4.js']);
+            await run(process.execPath, ['--check', 'download-social.js']);
             await run(process.execPath, ['--check', 'coding-access.js']);
             await run(process.execPath, ['--check', 'coding-project.js']);
             await sock.sendMessage(jid, {
