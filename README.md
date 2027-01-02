@@ -25,7 +25,7 @@ Semua stiker diberi nama paket **bot nya bildan (follow @bifel_n)**, yang tampil
 
 ## Mode bot nomor utama
 
-Mode ini menjalankan proses kedua dari folder clone terpisah, misalnya `~/bot_utama`, berdampingan dengan bot nomor cadangan di `~/bot_wa`. Bot nomor utama hanya membalas sapaan otomatis "Halo, selamat datang. Ada yang bisa dibantu?" ke chat pribadi nomor yang masuk blacklist, tanpa fitur menu, AI, stiker, atau fitur bot lain. Sapaan untuk nomor yang sama diberi jeda 30 detik supaya pesan beruntun tidak dibalas spam. Nomor lain, grup, status, dan saluran diabaikan. Nomor blacklist awal hanya ditulis di `.env` server, jangan dimasukkan ke GitHub.
+Mode ini menjalankan proses kedua dari folder clone terpisah, misalnya `~/bot_utama`, berdampingan dengan bot nomor cadangan di `~/bot_wa`. Bot nomor utama hanya membalas sapaan otomatis "Halo, selamat datang. Ada yang bisa dibantu?" ke chat pribadi nomor yang masuk blacklist, tanpa fitur menu, AI, stiker, atau fitur bot lain. Setiap pesan dibalas sapaan yang sama, dengan jeda 3 detik untuk pesan beruntun dari nomor yang sama. Nomor lain, grup, status, dan saluran diabaikan. Nomor blacklist awal hanya ditulis di `.env` server, jangan dimasukkan ke GitHub.
 
 Isi `.env` di folder bot utama:
 

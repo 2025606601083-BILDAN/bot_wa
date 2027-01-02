@@ -1608,7 +1608,7 @@ async function start() {
         if (!isGreetingMessage) continue;
         const greetingKey = mainGate.senderNumber || jid;
         const now = Date.now();
-        if (now - (mainGreetingLastAt.get(greetingKey) || 0) < 30000) continue;
+        if (now - (mainGreetingLastAt.get(greetingKey) || 0) < 3000) continue;
         mainGreetingLastAt.set(greetingKey, now);
         await new Promise((resolve) => setTimeout(resolve, 2000 + Math.floor(Math.random() * 2000)));
         if (botData.mainBotEnabled && botData.mainBotBlacklist.includes(mainGate.senderNumber)) {
