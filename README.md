@@ -23,6 +23,32 @@ Video yang dipakai maksimal 10 detik pertama. Suara stiker diputar dengan menget
 
 Semua stiker diberi nama paket **bot nya bildan (follow @bifel_n)**, yang tampil saat stiker diketuk di WhatsApp.
 
+## Mode bot nomor utama
+
+Mode ini menjalankan proses kedua dari folder clone terpisah, misalnya `~/bot_utama`, berdampingan dengan bot nomor cadangan di `~/bot_wa`. Bot nomor utama hanya membalas chat pribadi nomor yang masuk blacklist. Nomor lain, grup, status, dan saluran diabaikan. Nomor blacklist awal hanya ditulis di `.env` server, jangan dimasukkan ke GitHub.
+
+Isi `.env` di folder bot utama:
+
+```bash
+BOT_MODE=utama
+BOT_BLACKLIST_NUMBERS=628xxxxxxxxxx,628xxxxxxxxxx
+```
+
+API key dan `OWNER_NUMBER` dibaca dari `../bot_wa/.env` bila belum ada di `.env` bot utama. Jalankan `npm install`, lalu `npm start`. Terminal menampilkan kode pairing untuk nomor utama. Masukkan kode itu dari WhatsApp nomor utama melalui **Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon**.
+
+Atur bot dari chat ke nomor sendiri:
+
+- `.botutama on` mengaktifkan mode bot.
+- `.botutama off` mematikan balasan bot tanpa memutus tautan.
+- `.botutama status` melihat keadaan dan blacklist.
+- `.blacklist tambah 08xxxxxxxxxx` menambah nomor.
+- `.blacklist hapus 08xxxxxxxxxx` menghapus nomor.
+- `.blacklist` melihat daftar.
+- `.botutama restart` memulai ulang proses bot utama.
+- `.botutama update` mengambil update GitHub lalu memulai ulang bot utama.
+
+Daftar blacklist dan keadaan aktif atau mati tersimpan di `data.json` folder bot utama, jadi tidak hilang saat restart atau update. Folder `auth_info`, `.env`, dan `data.json` bot utama terpisah dari bot nomor cadangan.
+
 ## Syarat
 
 - Node.js 20 atau lebih baru

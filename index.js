@@ -5,7 +5,8 @@
 // - Gambar caption .suara lalu voice note -> stiker bersuara
 // - Gabung/pecah PDF, ringkas dan rapikan dokumen dengan Gemini
 // - .menu dan .ping
-// Jalankan dengan nomor CADANGAN: npm install && npm start, lalu scan QR.
+// Mode biasa memakai nomor cadangan. Mode utama (BOT_MODE=utama) hanya
+// membalas chat pribadi nomor blacklist yang diatur pemilik dari chat sendiri.
 
 const fs = require('fs/promises');
 const fsSync = require('fs');
@@ -47,6 +48,37 @@ const {
   projectZipName,
   looksLikeProjectRequest,
 } = require('./coding-project');
+const {
+  normalizePhoneNumber,
+  parseBlacklistNumbers,
+  isMainBotMode,
+  evaluateMainBotMessage,
+  maskPhoneNumber,
+} = require('./main-bot-access');
+
+function loadSharedEnvForMainBot() {
+  if (!isMainBotMode(process.env)) return;
+  const sharedEnvFile = process.env.SHARED_ENV_FILE
+    ? path.resolve(process.env.SHARED_ENV_FILE)
+    : path.join(__dirname, '..', 'bot_wa', '.env');
+  let content;
+  try {
+    content = fsSync.readFileSync(sharedEnvFile, 'utf8');
+  } catch {
+    return;
+  }
+  for (const line of content.split(/\r?\n/)) {
+    const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/);
+    if (!match || process.env[match[1]] !== undefined) continue;
+    let value = match[2].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    process.env[match[1]] = value;
+  }
+}
+loadSharedEnvForMainBot();
+const MAIN_BOT_MODE = isMainBotMode(process.env);
 
 const execFileAsync = promisify(execFile);
 
@@ -120,6 +152,15 @@ function normalizeBotData(value) {
   data.codingWhitelist = Array.isArray(data.codingWhitelist)
     ? [...new Set(data.codingWhitelist.filter((item) => typeof item === 'string' && item))]
     : [];
+  data.mainBotEnabled = data.mainBotEnabled !== false;
+  data.mainBotBlacklist = parseBlacklistNumbers(data.mainBotBlacklist);
+  data.mainBotBlacklistSeeded = data.mainBotBlacklistSeeded === true;
+  if (MAIN_BOT_MODE && !data.mainBotBlacklistSeeded) {
+    data.mainBotBlacklist = parseBlacklistNumbers(
+      process.env.BOT_BLACKLIST_NUMBERS || process.env.BOT_ALLOWED_NUMBERS,
+    );
+    data.mainBotBlacklistSeeded = true;
+  }
   if (typeof data.lastBirthdayGreeting !== 'string') delete data.lastBirthdayGreeting;
   return data;
 }
@@ -128,6 +169,39 @@ let botData = normalizeBotData(null);
 try {
   botData = normalizeBotData(JSON.parse(fsSync.readFileSync(DATA_FILE, 'utf8')));
 } catch {}
+if (MAIN_BOT_MODE) {
+  const pidFile = path.join(__dirname, 'bot-utama.pid');
+  try {
+    const oldPid = Number(fsSync.readFileSync(pidFile, 'utf8').trim());
+    if (oldPid && oldPid !== process.pid) {
+      process.kill(oldPid, 0);
+      if (Number(process.env.BOT_RESTART_FROM_PID) === oldPid) {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+          try {
+            process.kill(oldPid, 0);
+          } catch {
+            break;
+          }
+        }
+        process.kill(oldPid, 0);
+      }
+      console.error(`Bot nomor utama sudah jalan dengan PID ${oldPid}. Proses kedua dihentikan.`);
+      process.exit(1);
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT' && error?.code !== 'ESRCH') throw error;
+  }
+  fsSync.writeFileSync(pidFile, `${process.pid}\n`);
+  process.on('exit', () => {
+    try {
+      if (Number(fsSync.readFileSync(pidFile, 'utf8').trim()) === process.pid) {
+        fsSync.unlinkSync(pidFile);
+      }
+    } catch {}
+  });
+}
 let saveBotDataQueue = Promise.resolve();
 function saveBotData() {
   const snapshot = JSON.stringify(botData, null, 2);
@@ -1220,7 +1294,7 @@ async function downloadBuffer(sock, msg) {
 }
 
 async function start() {
-  const { state, saveCreds } = await useMultiFileAuthState('auth_info');
+  const { state, saveCreds } = await useMultiFileAuthState(path.join(__dirname, 'auth_info'));
   let version;
   try {
     ({ version } = await fetchLatestWaWebVersion());
@@ -1231,7 +1305,7 @@ async function start() {
     version,
     auth: state,
     logger: pino({ level: 'silent' }),
-    browser: ['BotBildan', 'Chrome', '1.0'],
+    browser: [MAIN_BOT_MODE ? 'BotBildanUtama' : 'BotBildan', 'Chrome', '1.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
     connectTimeoutMs: 60000,
@@ -1252,6 +1326,7 @@ async function start() {
 
   if (birthdayTimer) clearInterval(birthdayTimer);
   birthdayTimer = setInterval(async () => {
+    if (MAIN_BOT_MODE) return;
     const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }));
     if (now.getHours() !== 7 || now.getMinutes() !== 0) return;
     const dateKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
@@ -1291,26 +1366,30 @@ async function start() {
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
-      const phoneNumber = String(process.env.PHONE_NUMBER || '').replace(/\D/g, '');
+      const phoneNumber = normalizePhoneNumber(MAIN_BOT_MODE
+        ? (process.env.MAIN_PHONE_NUMBER || process.env.OWNER_NUMBER)
+        : process.env.PHONE_NUMBER);
       if (phoneNumber && !sock.authState.creds.registered && !pairingRequested) {
         pairingRequested = true;
         try {
           const code = await sock.requestPairingCode(phoneNumber);
           console.log(`\nKode pairing bot: ${code}`);
-          console.log('Di WhatsApp nomor cadangan: Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon, lalu masukkan kode itu.\n');
+          console.log(`Di WhatsApp nomor ${MAIN_BOT_MODE ? 'utama' : 'cadangan'}: Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon, lalu masukkan kode itu.\n`);
         } catch (error) {
           pairingRequested = false;
           console.error('Gagal meminta kode pairing:', error.message);
         }
       } else if (!phoneNumber) {
-        console.log('\nScan QR ini dari HP nomor cadangan: WhatsApp > Perangkat tertaut > Tautkan perangkat\n');
+        console.log(`\nScan QR ini dari HP nomor ${MAIN_BOT_MODE ? 'utama' : 'cadangan'}: WhatsApp > Perangkat tertaut > Tautkan perangkat\n`);
         qrcode.generate(qr, { small: true });
       }
     }
     if (connection === 'open') {
       if (wasDisconnected) alertOwner('Bot sempat putus sambungan dan sekarang sudah tersambung lagi.').catch(() => {});
       wasDisconnected = false;
-      console.log('Bot tersambung. Tes dari nomor utamamu: kirim .menu, gambar, atau video ke nomor cadangan.');
+      console.log(MAIN_BOT_MODE
+        ? `Bot nomor utama tersambung. Mode bot ${botData.mainBotEnabled ? 'aktif' : 'mati'}, blacklist ${botData.mainBotBlacklist.length} nomor. Atur dari chat ke nomor sendiri dengan .botutama status atau .blacklist.`
+        : 'Bot tersambung. Tes dari nomor utamamu: kirim .menu, gambar, atau video ke nomor cadangan.');
     }
     if (connection === 'close') {
       wasDisconnected = true;
@@ -1335,6 +1414,7 @@ async function start() {
   });
 
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
+    if (MAIN_BOT_MODE) return;
     if (!['add', 'remove'].includes(action) || ghostMode || ghostChats.has(id) || privateOnlyMode || maintenanceMode) return;
     const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
     const people = [...new Set((participants || [])
@@ -1350,10 +1430,126 @@ async function start() {
     }).catch((error) => console.error('Gagal mengirim sambutan/perpisahan:', error.message));
   });
 
+  async function handleMainBotControl(jid, rawText, text, command) {
+    const blacklistText = () => botData.mainBotBlacklist.length
+      ? botData.mainBotBlacklist.map((number, index) => `${index + 1}. ${maskPhoneNumber(number)}`).join('\n')
+      : 'Blacklist kosong. Bot tidak membalas siapa pun.';
+    const statusText = () => [
+      '*Bot nomor utama*',
+      `Mode bot: ${botData.mainBotEnabled ? 'aktif' : 'mati'}`,
+      `Blacklist: ${botData.mainBotBlacklist.length} nomor`,
+      blacklistText(),
+      '',
+      'Perintah dari chat ke nomor sendiri:',
+      '.botutama on',
+      '.botutama off',
+      '.botutama status',
+      '.blacklist tambah 08xxxxxxxxxx',
+      '.blacklist hapus 08xxxxxxxxxx',
+      '.blacklist',
+      '.botutama restart',
+      '.botutama update',
+    ].join('\n');
+    const restartMainBot = async (message) => {
+      await sock.sendMessage(jid, { text: message });
+      const child = spawn(process.execPath, ['--env-file-if-exists=.env', path.join(__dirname, 'index.js')], {
+        cwd: __dirname,
+        env: { ...process.env, BOT_RESTART_FROM_PID: String(process.pid) },
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      setTimeout(() => process.exit(0), 1000);
+    };
+
+    if (command === '.botutama') {
+      const action = text.split(/\s+/)[1] || 'status';
+      if (['on', 'aktif', 'hidup'].includes(action)) {
+        botData.mainBotEnabled = true;
+        await saveBotData();
+        await sock.sendMessage(jid, { text: `Mode bot nomor utama aktif. Bot hanya membalas ${botData.mainBotBlacklist.length} nomor blacklist di chat pribadi.` });
+      } else if (['off', 'mati', 'nonaktif'].includes(action)) {
+        botData.mainBotEnabled = false;
+        await saveBotData();
+        await sock.sendMessage(jid, { text: 'Mode bot nomor utama mati. Bot tidak membalas siapa pun sampai kamu ketik .botutama on dari chat ini.' });
+      } else if (action === 'restart') {
+        await restartMainBot('Bot nomor utama memulai ulang. Tunggu sebentar lalu ketik .botutama status.');
+      } else if (action === 'update') {
+        await sock.sendMessage(jid, { text: 'Bot nomor utama sedang mengambil update dari GitHub. Tunggu sebentar...' });
+        try {
+          const runHere = (command, args) => execFileAsync(command, args, {
+            cwd: __dirname,
+            maxBuffer: 10 * 1024 * 1024,
+            timeout: 120000,
+          });
+          await runHere('git', ['checkout', '--', 'package.json', 'package-lock.json']).catch(() => {});
+          const pull = await runHere('git', ['pull', '--ff-only']);
+          await runHere('npm', ['install']);
+          await runHere(process.execPath, ['--check', 'index.js']);
+          await runHere(process.execPath, ['--check', 'main-bot-access.js']);
+          await runHere(process.execPath, ['--check', 'coding-access.js']);
+          await runHere(process.execPath, ['--check', 'coding-project.js']);
+          await runHere(process.execPath, ['--check', 'download-mp4.js']);
+          await restartMainBot(`Update bot nomor utama selesai. Bot memulai ulang.\n${String(pull.stdout || '').trim().slice(-500)}`);
+        } catch (error) {
+          await sock.sendMessage(jid, {
+            text: `Update bot nomor utama gagal, bot lama tetap berjalan. ${String(error.stderr || error.message || '').slice(-700)}`,
+          });
+        }
+      } else {
+        await sock.sendMessage(jid, { text: statusText() });
+      }
+      return true;
+    }
+
+    if (['.blacklist', '.unblacklist', '.daftarblacklist'].includes(command)) {
+      const parts = rawText.trim().split(/\s+/);
+      let action = command === '.unblacklist' ? 'hapus' : 'daftar';
+      let numberText = parts.slice(1).join(' ');
+      if (['tambah', 'add', 'masukkan'].includes(String(parts[1] || '').toLowerCase())) {
+        action = 'tambah';
+        numberText = parts.slice(2).join(' ');
+      } else if (['hapus', 'remove', 'keluarkan'].includes(String(parts[1] || '').toLowerCase())) {
+        action = 'hapus';
+        numberText = parts.slice(2).join(' ');
+      } else if (numberText && command === '.blacklist') {
+        action = 'tambah';
+      }
+      if (action === 'daftar') {
+        await sock.sendMessage(jid, { text: `*Blacklist bot nomor utama* (${botData.mainBotBlacklist.length} nomor)\n${blacklistText()}\n\nTambah: .blacklist tambah 08xxxxxxxxxx\nHapus: .blacklist hapus 08xxxxxxxxxx` });
+        return true;
+      }
+      const numbers = parseBlacklistNumbers(numberText.split(/[,;]/).map((item) => item.replace(/\D/g, '')));
+      if (!numbers.length) {
+        await sock.sendMessage(jid, { text: `Nomornya tidak terbaca. Contoh: .blacklist ${action} 081234567890` });
+        return true;
+      }
+      const before = new Set(botData.mainBotBlacklist);
+      if (action === 'tambah') {
+        botData.mainBotBlacklist = parseBlacklistNumbers([...botData.mainBotBlacklist, ...numbers]);
+      } else {
+        botData.mainBotBlacklist = botData.mainBotBlacklist.filter((number) => !numbers.includes(number));
+      }
+      botData.mainBotBlacklistSeeded = true;
+      await saveBotData();
+      const changed = numbers.filter((number) => action === 'tambah' ? !before.has(number) : before.has(number));
+      await sock.sendMessage(jid, {
+        text: changed.length
+          ? `${changed.map(maskPhoneNumber).join(', ')} ${action === 'tambah' ? 'ditambah ke' : 'dihapus dari'} blacklist. Sekarang blacklist berisi ${botData.mainBotBlacklist.length} nomor.`
+          : action === 'tambah'
+            ? 'Nomor itu sudah ada di blacklist.'
+            : 'Nomor itu memang tidak ada di blacklist.',
+      });
+      return true;
+    }
+    return false;
+  }
+
   sock.ev.on('messages.upsert', async ({ messages }) => {
     for (const msg of messages) {
+     let suppressErrorReply = false;
      try {
-      if (!msg.message || msg.key.fromMe) continue;
+      if (!msg.message) continue;
 
       const jid = msg.key.remoteJid;
       if (!jid || jid === 'status@broadcast') continue;
@@ -1370,12 +1566,40 @@ async function start() {
       const text = rawText.toLowerCase();
       const command = (text.split(/\s+/)[0] || '').replace(/[.!:]+$/, '');
       const hasPendingSound = pendingSoundImages.has(stateKey);
-      const ownerNumber = String(process.env.OWNER_NUMBER || '').replace(/\D/g, '');
-      const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
-      const senderAltNumber = String(msg.key.participantAlt || msg.key.remoteJidAlt || '').split('@')[0].replace(/\D/g, '');
-      const isOwner = Boolean(ownerNumber && (senderNumber === ownerNumber || senderAltNumber === ownerNumber));
-      const mentionedJids = getMentionedJids(content);
+      const ownerNumber = normalizePhoneNumber(process.env.OWNER_NUMBER);
       const botJids = new Set([sock.user?.id, sock.user?.lid].map(normalizeJid).filter(Boolean));
+      let resolvedSenderJid = '';
+      if (MAIN_BOT_MODE) {
+        if (String(sender).endsWith('@lid') && !msg.key.participantAlt && !msg.key.remoteJidAlt) {
+          resolvedSenderJid = await sock.signalRepository?.lidMapping?.getPNForLID(sender).catch(() => '') || '';
+        }
+        const mainGate = evaluateMainBotMessage({
+          env: process.env,
+          enabled: botData.mainBotEnabled,
+          fromMe: Boolean(msg.key.fromMe),
+          remoteJid: jid,
+          participant: msg.key.participant,
+          participantAlt: msg.key.participantAlt,
+          remoteJidAlt: msg.key.remoteJidAlt,
+          resolvedSenderJid,
+          blacklistNumbers: botData.mainBotBlacklist,
+          ownerNumber,
+          selfJids: [...botJids],
+        });
+        if (mainGate.action === 'ignore') {
+          suppressErrorReply = true;
+          continue;
+        }
+        if (mainGate.action === 'control') {
+          await handleMainBotControl(jid, rawText, text, command);
+          continue;
+        }
+      }
+      if (msg.key.fromMe) continue;
+      const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
+      const senderAltNumber = String(msg.key.participantAlt || msg.key.remoteJidAlt || resolvedSenderJid || '').split('@')[0].replace(/\D/g, '');
+      const isOwner = Boolean(!MAIN_BOT_MODE && ownerNumber && (senderNumber === ownerNumber || senderAltNumber === ownerNumber));
+      const mentionedJids = getMentionedJids(content);
       const isBotMentioned = isGroup && mentionedJids.some((mentionedJid) => botJids.has(mentionedJid));
       const messageContext = getMessageContext(content);
       const quotedParticipant = normalizeJid(messageContext?.participant);
@@ -1631,6 +1855,7 @@ async function start() {
             const pull = await run('git', ['pull', '--ff-only']);
             await run('npm', ['install']);
             await run(process.execPath, ['--check', 'index.js']);
+            await run(process.execPath, ['--check', 'main-bot-access.js']);
             await run(process.execPath, ['--check', 'download-mp4.js']);
             await run(process.execPath, ['--check', 'download-social.js']);
             await run(process.execPath, ['--check', 'coding-access.js']);
@@ -2594,7 +2819,7 @@ async function start() {
       try {
         errorText = getRawText(normalizeMessageContent(msg.message)).trim();
       } catch {}
-      if (errorJid && errorJid !== 'status@broadcast' && errorText.startsWith('.')) {
+      if (!suppressErrorReply && errorJid && errorJid !== 'status@broadcast' && errorText.startsWith('.')) {
         await sock.sendMessage(errorJid, {
           text: 'Maaf, perintah itu gagal diproses. Coba lagi sebentar lagi ya.',
         }, { quoted: msg }).catch(() => {});
