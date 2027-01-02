@@ -1386,6 +1386,7 @@ async function start() {
       }
     }
     if (connection === 'open') {
+      refreshMainBlacklistLidMappings().catch(() => {});
       if (wasDisconnected) alertOwner('Bot sempat putus sambungan dan sekarang sudah tersambung lagi.').catch(() => {});
       wasDisconnected = false;
       console.log(MAIN_BOT_MODE
@@ -1430,6 +1431,13 @@ async function start() {
       mentions: people,
     }).catch((error) => console.error('Gagal mengirim sambutan/perpisahan:', error.message));
   });
+
+  async function refreshMainBlacklistLidMappings() {
+    if (!MAIN_BOT_MODE) return;
+    for (const number of botData.mainBotBlacklist) {
+      await sock.signalRepository?.lidMapping?.getLIDForPN(`${number}@s.whatsapp.net`).catch(() => null);
+    }
+  }
 
   async function handleMainBotControl(jid, rawText, text, command) {
     const blacklistText = () => botData.mainBotBlacklist.length
@@ -1534,6 +1542,7 @@ async function start() {
       }
       botData.mainBotBlacklistSeeded = true;
       await saveBotData();
+      refreshMainBlacklistLidMappings().catch(() => {});
       const changed = numbers.filter((number) => action === 'tambah' ? !before.has(number) : before.has(number));
       await sock.sendMessage(jid, {
         text: changed.length
@@ -1597,13 +1606,11 @@ async function start() {
           continue;
         }
         const isGreetingMessage = Boolean(
-          content?.conversation
-          || content?.extendedTextMessage
-          || content?.imageMessage
-          || content?.videoMessage
-          || content?.audioMessage
-          || content?.documentMessage
-          || content?.stickerMessage,
+          content
+          && !content.protocolMessage
+          && !content.reactionMessage
+          && !content.pollUpdateMessage
+          && !content.senderKeyDistributionMessage,
         );
         if (!isGreetingMessage) continue;
         const greetingKey = mainGate.senderNumber || jid;
