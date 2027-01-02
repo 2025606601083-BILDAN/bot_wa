@@ -86,6 +86,7 @@ const MAX_VIDEO_SECONDS = 10;
 const MAX_STICKER_BYTES = 950 * 1024;
 const MAX_SOUND_BYTES = 950 * 1024;
 
+const mainGreetingLastAt = new Map();
 const pendingSoundImages = new Map();
 const pendingPdfMerges = new Map();
 const lastGreetingMenus = new Map();
@@ -1437,6 +1438,7 @@ async function start() {
     const statusText = () => [
       '*Bot nomor utama*',
       `Mode bot: ${botData.mainBotEnabled ? 'aktif' : 'mati'}`,
+      'Balasan: sapaan otomatis saja, tanpa fitur',
       `Blacklist: ${botData.mainBotBlacklist.length} nomor`,
       blacklistText(),
       '',
@@ -1594,6 +1596,27 @@ async function start() {
           await handleMainBotControl(jid, rawText, text, command);
           continue;
         }
+        const isGreetingMessage = Boolean(
+          content?.conversation
+          || content?.extendedTextMessage
+          || content?.imageMessage
+          || content?.videoMessage
+          || content?.audioMessage
+          || content?.documentMessage
+          || content?.stickerMessage,
+        );
+        if (!isGreetingMessage) continue;
+        const greetingKey = mainGate.senderNumber || jid;
+        const now = Date.now();
+        if (now - (mainGreetingLastAt.get(greetingKey) || 0) < 30000) continue;
+        mainGreetingLastAt.set(greetingKey, now);
+        await new Promise((resolve) => setTimeout(resolve, 2000 + Math.floor(Math.random() * 2000)));
+        if (botData.mainBotEnabled && botData.mainBotBlacklist.includes(mainGate.senderNumber)) {
+          await sock.sendMessage(jid, {
+            text: 'Halo, selamat datang. Ada yang bisa dibantu?',
+          });
+        }
+        continue;
       }
       if (msg.key.fromMe) continue;
       const senderNumber = String(sender).split('@')[0].replace(/\D/g, '');
